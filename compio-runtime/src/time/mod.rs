@@ -1,13 +1,11 @@
 //! Utilities for tracking time.
 
-use std::{
-    error::Error,
-    fmt::Display,
-    future::Future,
-    time::{Duration, Instant},
-};
+use std::{error::Error, fmt::Display, future::Future, time::Duration};
 
 use futures_util::{FutureExt, select};
+
+mod instant;
+pub use instant::Instant;
 
 mod runtime;
 pub(crate) use runtime::TimerRuntime;
@@ -15,6 +13,30 @@ pub(crate) use runtime::TimerRuntime;
 mod future;
 pub use future::Interval;
 use future::TimerFuture;
+
+/// A source of monotonic time for a [`Runtime`](crate::Runtime)'s timers.
+///
+/// Install one with [`RuntimeBuilder::clock`](crate::RuntimeBuilder::clock),
+/// for example to run timers on a virtual clock in tests. Without one the
+/// runtime uses [`std::time::Instant::now`].
+pub trait Clock: Send + Sync + 'static {
+    /// Returns the current monotonic instant.
+    fn now(&self) -> std::time::Instant;
+}
+
+#[derive(Clone)]
+pub(crate) struct ClockHandle(pub(crate) std::sync::Arc<dyn Clock>);
+
+impl std::fmt::Debug for ClockHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ClockHandle").finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn now() -> Instant {
+    crate::Runtime::try_with_current(|rt| rt.timer_runtime.borrow().now())
+        .unwrap_or_else(|_| Instant::from_std(std::time::Instant::now()))
+}
 
 /// Error returned by [`timeout`] or [`timeout_at`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +72,7 @@ impl Error for Elapsed {}
 /// # })
 /// ```
 pub async fn sleep(duration: Duration) {
-    sleep_until(Instant::now() + duration).await
+    sleep_until(now() + duration).await
 }
 
 /// Waits until `deadline` is reached.
@@ -71,8 +93,8 @@ pub async fn sleep(duration: Duration) {
 /// println!("100 ms have elapsed");
 /// # })
 /// ```
-pub async fn sleep_until(deadline: Instant) {
-    if let Some(timer) = TimerFuture::try_new(deadline) {
+pub async fn sleep_until(deadline: impl Into<Instant>) {
+    if let Some(timer) = TimerFuture::try_new(deadline.into()) {
         timer.await;
     }
 }
@@ -93,8 +115,11 @@ pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Outp
 ///
 /// If the future completes before the instant is reached, then the completed
 /// value is returned. Otherwise, an error is returned.
-pub async fn timeout_at<F: Future>(deadline: Instant, future: F) -> Result<F::Output, Elapsed> {
-    timeout(deadline - Instant::now(), future).await
+pub async fn timeout_at<F: Future>(
+    deadline: impl Into<Instant>,
+    future: F,
+) -> Result<F::Output, Elapsed> {
+    timeout(deadline.into() - now(), future).await
 }
 
 /// Creates new [`Interval`] that yields with interval of `period`. The first
@@ -161,7 +186,7 @@ pub async fn timeout_at<F: Future>(deadline: Instant, future: F) -> Result<F::Ou
 /// [`sleep`]: crate::time::sleep()
 /// [`.tick().await`]: Interval::tick
 pub fn interval(period: Duration) -> Interval {
-    interval_at(Instant::now(), period)
+    interval_at(now(), period)
 }
 
 /// Creates new [`Interval`] that yields with interval of `period` with the
@@ -192,14 +217,14 @@ pub fn interval(period: Duration) -> Interval {
 /// // approximately 70ms have elapsed.
 /// # });
 /// ```
-pub fn interval_at(start: Instant, period: Duration) -> Interval {
+pub fn interval_at(start: impl Into<Instant>, period: Duration) -> Interval {
     assert!(period > Duration::ZERO, "`period` must be non-zero.");
-    Interval::new(start, period)
+    Interval::new(start.into(), period)
 }
 
 #[test]
 fn timer_min_timeout() {
-    let mut runtime = TimerRuntime::new();
+    let mut runtime = TimerRuntime::new(None);
     assert_eq!(runtime.min_timeout(), None);
 
     let now = Instant::now();

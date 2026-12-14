@@ -3,12 +3,12 @@ use std::{
     pin::Pin,
     rc::Rc,
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use crate::{
     Runtime,
-    time::{TimerRuntime, runtime::TimerKey, sleep_until},
+    time::{Instant, TimerRuntime, runtime::TimerKey, sleep_until},
 };
 
 #[derive(Debug)]
@@ -80,12 +80,13 @@ impl Interval {
     /// Completes when the next instant in the interval has been reached.
     ///
     /// See [`interval`](super::interval) and
-    /// [`interval_at`](super::interval_at).
-    pub async fn tick(&mut self) -> Instant {
+    /// [`interval_at`](super::interval_at). The instant is on the
+    /// runtime's [clock](super::Clock).
+    pub async fn tick(&mut self) -> std::time::Instant {
         if !self.first_ticked {
             sleep_until(self.start).await;
             self.first_ticked = true;
-            self.start
+            self.start.into_std()
         } else {
             let now = Instant::now();
             let next = now + self.period
@@ -93,7 +94,7 @@ impl Interval {
                     ((now - self.start).as_nanos() % self.period.as_nanos()) as _,
                 );
             sleep_until(next).await;
-            next
+            next.into_std()
         }
     }
 }

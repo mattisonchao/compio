@@ -2,10 +2,12 @@ use std::{
     collections::BTreeMap,
     mem,
     task::{Context, Poll, Waker},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use compio_log::{debug, instrument};
+
+use super::{ClockHandle, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TimerKey {
@@ -17,13 +19,23 @@ pub(crate) struct TimerKey {
 pub(crate) struct TimerRuntime {
     generation: u64,
     wheel: BTreeMap<TimerKey, Option<Waker>>,
+    clock: Option<ClockHandle>,
 }
 
 impl TimerRuntime {
-    pub fn new() -> Self {
+    pub fn new(clock: Option<ClockHandle>) -> Self {
         Self {
             generation: 0,
             wheel: BTreeMap::default(),
+            clock,
+        }
+    }
+
+    /// The current instant on the runtime's clock.
+    pub fn now(&self) -> Instant {
+        match &self.clock {
+            Some(clock) => Instant::from_std(clock.0.now()),
+            None => Instant::from_std(std::time::Instant::now()),
         }
     }
 
@@ -34,7 +46,7 @@ impl TimerRuntime {
 
     /// Insert a new timer. If the deadline is in the past, return `None`.
     pub fn insert(&mut self, deadline: Instant) -> Option<TimerKey> {
-        if deadline <= Instant::now() {
+        if deadline <= self.now() {
             return None;
         }
         let key = TimerKey {
@@ -76,7 +88,7 @@ impl TimerRuntime {
     /// Get the minimum timeout duration for the next poll.
     pub fn min_timeout(&self) -> Option<Duration> {
         self.wheel.first_key_value().map(|(key, _)| {
-            let now = Instant::now();
+            let now = self.now();
             key.deadline.saturating_duration_since(now)
         })
     }
@@ -87,7 +99,7 @@ impl TimerRuntime {
             return;
         }
 
-        let now = Instant::now();
+        let now = self.now();
 
         let pending = self.wheel.split_off(&TimerKey {
             deadline: now,
