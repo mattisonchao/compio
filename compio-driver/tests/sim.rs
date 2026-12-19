@@ -581,3 +581,25 @@ fn unsupported_ops_fail() {
     );
     assert_eq!(res.unwrap_err().kind(), io::ErrorKind::Unsupported);
 }
+
+#[test]
+fn world_call_reaches_the_world() {
+    let (world, _guard, mut p) = setup();
+    let BufResult(res, op) = run(
+        &mut p,
+        sim::WorldCall::new(|w: &dyn SimWorld, cx: &mut OpCx<'_>| w.read_dir(cx, None, c"/")),
+    );
+    // The loopback world does not list directories.
+    assert_eq!(res.unwrap_err().kind(), io::ErrorKind::Unsupported);
+    assert!(compio_buf::IntoInner::into_inner(op).is_none());
+
+    let BufResult(res, op) = run(
+        &mut p,
+        sim::WorldCall::new(|w: &dyn SimWorld, cx: &mut OpCx<'_>| {
+            w.sync(cx, SimHandle::new(9), false).map_ok(|()| 42)
+        }),
+    );
+    res.unwrap();
+    assert_eq!(compio_buf::IntoInner::into_inner(op), Some(42));
+    assert_eq!(world.take_log(), vec!["sync 9 false"]);
+}
