@@ -11,13 +11,14 @@
     html_favicon_url = "https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-bold.svg"
 )]
 
-use std::{any::Any, fmt::Debug, ptr::NonNull, task::Waker};
+use std::{any::Any, cell::Cell, fmt::Debug, ptr::NonNull, task::Waker};
 
 use crate::queue::{TaskId, TaskQueue};
 
 pub mod console;
 mod join_handle;
 mod queue;
+mod tag;
 mod task;
 mod util;
 mod waker;
@@ -27,6 +28,7 @@ use compio_send_wrapper::SendWrapper;
 pub use console::SpawnMeta;
 use crossbeam_queue::SegQueue;
 pub use join_handle::{JoinError, JoinHandle, ResumeUnwind};
+pub use tag::TaskTag;
 use util::panic_guard;
 
 cfg_select! {
@@ -84,6 +86,7 @@ pub(crate) type Panic = Box<dyn Any + Send + 'static>;
 pub struct Executor {
     ptr: NonNull<Shared>,
     config: ExecutorConfig,
+    current_tag: Cell<TaskTag>,
 }
 
 /// Configuration for [`Executor`].
@@ -164,10 +167,13 @@ impl Executor {
         Self {
             config,
             ptr: unsafe { NonNull::new_unchecked(ptr) },
+            current_tag: Cell::new(TaskTag::NONE),
         }
     }
 
     /// Spawn a future onto the executor.
+    ///
+    /// The task gets the [current tag](Self::current_tag).
     #[track_caller]
     pub fn spawn<F: Future + 'static>(&self, fut: F) -> JoinHandle<F::Output> {
         self.spawn_at(fut, SpawnMeta::capture())
@@ -186,7 +192,7 @@ impl Executor {
         let tracker = shared.queue.tracker();
         // SAFETY: Executor cannot be sent to ther thread
         let queue = unsafe { shared.queue.get_unchecked() };
-        let task = queue.insert(self.ptr, tracker, fut, meta);
+        let task = queue.insert(self.ptr, tracker, fut, meta, self.current_tag.get());
 
         JoinHandle::new(task)
     }
@@ -205,14 +211,21 @@ impl Executor {
 
         self.shared().drain_sync(queue);
 
+        // Each poll makes the tag of the polled task current. Give the caller
+        // its own tag back afterwards.
+        let outer = self.current_tag.get();
+        let more = self.run(queue);
+        self.current_tag.set(outer);
+        more
+    }
+
+    fn run(&self, queue: &TaskQueue) -> bool {
         for _ in 0..self.config.max_interval {
-            let Some(id) = queue.hot_head() else {
+            let Some((id, task, tag)) = queue.pop_hot() else {
                 return false;
             };
+            self.current_tag.set(tag);
 
-            queue.make_cold(id);
-
-            let task = queue.take(id).expect("Task was not reset back");
             // SAFETY: Only the owning executor polls this task. Completed
             // tasks are removed from the queue before they can be run again.
             let res = unsafe { task.run() };
@@ -230,6 +243,41 @@ impl Executor {
         }
 
         queue.has_hot()
+    }
+
+    /// Returns the tag that a task spawned now gets.
+    ///
+    /// This is the tag of the task being polled, inside
+    /// [`with_tag`](Self::with_tag) the tag passed to it, and
+    /// [`TaskTag::NONE`] otherwise.
+    pub fn current_tag(&self) -> TaskTag {
+        self.current_tag.get()
+    }
+
+    /// Runs `f` with `tag` as the [current tag](Self::current_tag), so that
+    /// the tasks it spawns, and in turn the tasks those spawn, carry `tag`.
+    ///
+    /// ```
+    /// use compio_executor::{Executor, TaskTag};
+    ///
+    /// let exe = Executor::new();
+    /// exe.with_tag(TaskTag(1), || {
+    ///     assert_eq!(exe.current_tag(), TaskTag(1));
+    ///     exe.spawn(async {}).detach();
+    /// });
+    /// assert_eq!(exe.current_tag(), TaskTag::NONE);
+    /// ```
+    pub fn with_tag<R>(&self, tag: TaskTag, f: impl FnOnce() -> R) -> R {
+        struct Restore<'a>(&'a Cell<TaskTag>, TaskTag);
+
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+
+        let _restore = Restore(&self.current_tag, self.current_tag.replace(tag));
+        f()
     }
 
     /// Check if there's still scheduled task that needs to be ran.

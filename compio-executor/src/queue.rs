@@ -3,7 +3,7 @@ use std::{fmt::Debug, ptr::NonNull};
 use compio_send_wrapper::SendWrapper;
 use slotmap::new_key_type;
 
-use crate::{Shared, console::SpawnMeta, task::Task, util::assert_not_impl};
+use crate::{Shared, TaskTag, console::SpawnMeta, task::Task, util::assert_not_impl};
 
 new_key_type! { pub struct TaskId; }
 
@@ -52,6 +52,7 @@ struct Item {
     prev: Option<TaskId>,
     next: Option<TaskId>,
     task: Option<Task>,
+    tag: TaskTag,
     is_hot: bool,
 }
 
@@ -100,7 +101,7 @@ impl TaskQueue {
     }
 
     pub fn has_hot(&self) -> bool {
-        self.hot_head().is_some()
+        unsafe { self.with_inner(|inner| inner.hot.head.is_some()) }
     }
 
     /// Number of tasks in the queue, hot and cold.
@@ -108,13 +109,16 @@ impl TaskQueue {
         unsafe { self.with_inner(|inner| inner.map.len()) }
     }
 
-    pub fn take(&self, key: TaskId) -> Option<Task> {
+    /// Move the head of the hot queue to the cold queue and take its task out
+    /// for polling, together with its tag.
+    pub fn pop_hot(&self) -> Option<(TaskId, Task, TaskTag)> {
         unsafe {
             self.with_inner(|inner| {
-                inner
-                    .map
-                    .get_mut(key)
-                    .map(|item| item.task.take().expect("Task has already been taken"))
+                let key = inner.hot.head?;
+                inner.make_cold(key);
+                let item = &mut inner.map[key];
+                let task = item.task.take().expect("Task has already been taken");
+                Some((key, task, item.tag))
             })
         }
     }
@@ -135,6 +139,7 @@ impl TaskQueue {
         tracker: SendWrapper<()>,
         future: F,
         meta: SpawnMeta,
+        tag: TaskTag,
     ) -> Task {
         unsafe {
             self.with_inner(|inner| {
@@ -146,6 +151,7 @@ impl TaskQueue {
                         prev: None,
                         next: None,
                         task: Some(ptr),
+                        tag,
                         is_hot: true,
                     }
                 });
@@ -157,14 +163,6 @@ impl TaskQueue {
 
     pub fn make_hot(&self, key: TaskId) {
         unsafe { self.with_inner(|inner| inner.make_hot(key)) }
-    }
-
-    pub fn make_cold(&self, key: TaskId) {
-        unsafe { self.with_inner(|inner| inner.make_cold(key)) }
-    }
-
-    pub fn hot_head(&self) -> Option<TaskId> {
-        unsafe { self.with_inner(|inner| inner.hot.head) }
     }
 
     pub fn remove(&self, key: TaskId) -> Option<Task> {
