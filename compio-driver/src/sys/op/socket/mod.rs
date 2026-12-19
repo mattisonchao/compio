@@ -13,6 +13,9 @@ mod_use![poll];
 #[cfg(stub)]
 mod_use![stub];
 
+#[cfg(sim)]
+mod_use![sim];
+
 use compio_buf::IoBufExt;
 use rustix::net::{RecvFlags, ReturnFlags, SendFlags};
 

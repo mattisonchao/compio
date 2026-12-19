@@ -12,6 +12,9 @@ mod_use![poll];
 #[cfg(stub)]
 mod_use![stub];
 
+#[cfg(sim)]
+mod_use![sim];
+
 use crate::sys::prelude::*;
 
 /// Read a file at specified position into specified buffer.

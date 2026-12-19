@@ -26,9 +26,13 @@ fn main() {
         ) },
 
         // Driver
-        polling: { all(unix, any(not(target_os = "linux"), feature = "polling")) },
-        io_uring: { all(target_os = "linux", feature = "io-uring") },
-        fusion: { all(target_os = "linux", feature = "io-uring", feature = "polling") },
-        stub: { all(target_os = "linux", not(feature = "io-uring"), not(feature = "polling")) }
+        //
+        // `--cfg compio_sim` selects the simulation backend. It takes
+        // precedence over every other driver, whatever the features.
+        sim: { all(compio_sim, target_os = "linux") },
+        polling: { all(unix, not(sim), any(not(target_os = "linux"), feature = "polling")) },
+        io_uring: { all(target_os = "linux", not(sim), feature = "io-uring") },
+        fusion: { all(target_os = "linux", not(sim), feature = "io-uring", feature = "polling") },
+        stub: { all(target_os = "linux", not(sim), not(feature = "io-uring"), not(feature = "polling")) }
     }
 }

@@ -8,6 +8,9 @@ pub enum DriverType {
     IoUring,
     /// Using `iocp` driver
     IOCP,
+    /// Using the simulation driver, selected by `--cfg compio_sim`
+    #[cfg(sim)]
+    Sim,
 }
 
 impl DriverType {
@@ -41,5 +44,11 @@ impl DriverType {
     /// Check if the current driver is `iocp`
     pub fn is_iocp(&self) -> bool {
         *self == DriverType::IOCP
+    }
+
+    /// Check if the current driver is the simulation driver
+    #[cfg(sim)]
+    pub fn is_sim(&self) -> bool {
+        *self == DriverType::Sim
     }
 }

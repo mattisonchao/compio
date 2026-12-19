@@ -9,6 +9,10 @@ use std::{
 use compio_log::warn;
 
 cfg_select! {
+    sim => {
+        mod sim;
+        pub use sim::*;
+    }
     windows => {
         mod iocp;
         pub use iocp::*;

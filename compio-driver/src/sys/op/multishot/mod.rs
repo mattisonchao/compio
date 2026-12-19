@@ -2,6 +2,9 @@
 use crate::sys::prelude::mod_use;
 
 cfg_select! {
+    sim => {
+        mod_use![sim];
+    }
     fusion => {
         mod iour;
         mod poll;
