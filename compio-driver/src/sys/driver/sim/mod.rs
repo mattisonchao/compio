@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
+    mem::MaybeUninit,
     panic::AssertUnwindSafe,
     rc::Rc,
     sync::{
@@ -273,18 +274,103 @@ pub(crate) fn io_slices<T: IoVectoredBuf + ?Sized>(buf: &T) -> Vec<std::io::IoSl
     buf.iter_slice().map(std::io::IoSlice::new).collect()
 }
 
-/// The whole capacity of a vectored buffer, zero-filled.
-pub(crate) fn uninit_slices<T: IoVectoredBufMut + ?Sized>(buf: &mut T) -> Vec<&mut [u8]> {
-    // SAFETY: only initialized bytes are written: `init_buf` fills every byte.
-    unsafe { buf.iter_uninit_slice() }
-        .map(crate::sim::init_buf)
-        .collect()
+thread_local! {
+    // Zeroed memory lent to the world in place of an op's read buffer, so a
+    // safe world never sees uninitialized bytes, and so the driver does not
+    // zero a whole buffer each time it offers a read.
+    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The whole capacity of a buffer, zero-filled.
-pub(crate) fn uninit_slice<T: IoBufMut + ?Sized>(buf: &mut T) -> &mut [u8] {
-    // SAFETY: only initialized bytes are written: `init_buf` fills every byte.
-    crate::sim::init_buf(unsafe { buf.as_uninit() })
+/// Offer a read to the world. `f` gets initialized scratch slices as long as
+/// the `data` and `control` destinations, and `filled` says how many bytes of
+/// each it wrote (from the start, across the data slices in order); only
+/// those are copied into the destinations. The cost is linear in the bytes
+/// read, not in the size of the buffers.
+pub(crate) fn read_into<R>(
+    data: Vec<&mut [MaybeUninit<u8>]>,
+    control: Option<&mut [MaybeUninit<u8>]>,
+    f: impl FnOnce(&mut [&mut [u8]], &mut [u8]) -> Poll<io::Result<R>>,
+    filled: impl FnOnce(&R) -> (usize, usize),
+) -> Poll<io::Result<R>> {
+    let data_len: usize = data.iter().map(|d| d.len()).sum();
+    let control_len = control.as_ref().map_or(0, |c| c.len());
+    // Take the scratch out, so a re-entrant call cannot alias it.
+    let mut scratch = SCRATCH.take();
+    if scratch.len() < data_len + control_len {
+        scratch.resize(data_len + control_len, 0);
+    }
+    let (mut rest, tail) = scratch.split_at_mut(data_len);
+    let control_scratch = &mut tail[..control_len];
+    let mut slices = Vec::with_capacity(data.len());
+    for d in &data {
+        let (head, next) = rest.split_at_mut(d.len());
+        slices.push(head);
+        rest = next;
+    }
+    let res = f(&mut slices, control_scratch);
+    if let Poll::Ready(Ok(r)) = &res {
+        let (n, c) = filled(r);
+        let mut left = n.min(data_len);
+        for (dst, src) in data.into_iter().zip(slices.iter_mut()) {
+            let k = left.min(dst.len());
+            copy_out(&mut dst[..k], &mut src[..k]);
+            left -= k;
+            if left == 0 {
+                break;
+            }
+        }
+        if let Some(dst) = control {
+            let k = c.min(control_len);
+            copy_out(&mut dst[..k], &mut control_scratch[..k]);
+        }
+    }
+    SCRATCH.set(scratch);
+    res
+}
+
+/// Copy `src` into `dst` and zero `src` again for the next read.
+fn copy_out(dst: &mut [MaybeUninit<u8>], src: &mut [u8]) {
+    for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
+        d.write(std::mem::take(s));
+    }
+}
+
+/// [`read_into`] for one buffer; the result is clamped to its capacity.
+pub(crate) fn read_buf<T: IoBufMut + ?Sized>(
+    buf: &mut T,
+    f: impl FnOnce(&mut [u8]) -> Poll<io::Result<usize>>,
+) -> Poll<io::Result<usize>> {
+    // SAFETY: `read_into` writes only initialized bytes into it.
+    let dst = unsafe { buf.as_uninit() };
+    let cap = dst.len();
+    read_into(vec![dst], None, |b, _| f(&mut *b[0]), |n| (*n, 0)).map_ok(|n| n.min(cap))
+}
+
+/// [`read_into`] for a vectored buffer; the result is clamped to its
+/// capacity.
+pub(crate) fn read_bufs<T: IoVectoredBufMut + ?Sized>(
+    buf: &mut T,
+    f: impl FnOnce(&mut [&mut [u8]]) -> Poll<io::Result<usize>>,
+) -> Poll<io::Result<usize>> {
+    // SAFETY: `read_into` writes only initialized bytes into them.
+    let dst: Vec<_> = unsafe { buf.iter_uninit_slice() }.collect();
+    let cap = dst.iter().map(|d| d.len()).sum::<usize>();
+    read_into(dst, None, |b, _| f(b), |n| (*n, 0)).map_ok(|n| n.min(cap))
+}
+
+/// The uninitialized capacity of one buffer and of a vectored buffer, for
+/// [`read_into`].
+pub(crate) fn uninit_of<T: IoBufMut + ?Sized>(buf: &mut T) -> &mut [MaybeUninit<u8>] {
+    // SAFETY: `read_into` writes only initialized bytes into it.
+    unsafe { buf.as_uninit() }
+}
+
+/// See [`uninit_of`].
+pub(crate) fn uninit_of_vec<T: IoVectoredBufMut + ?Sized>(
+    buf: &mut T,
+) -> Vec<&mut [MaybeUninit<u8>]> {
+    // SAFETY: `read_into` writes only initialized bytes into them.
+    unsafe { buf.iter_uninit_slice() }.collect()
 }
 
 /// Store an address in the raw storage of an op.
