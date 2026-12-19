@@ -210,6 +210,29 @@ impl Hash for FileType {
 }
 
 impl FileType {
+    /// Convert a [`std::fs::FileType`].
+    #[cfg_attr(sim, allow(dead_code))]
+    pub(crate) fn from_std(ty: std::fs::FileType) -> Self {
+        let inner = if ty.is_dir() {
+            FileTypeInner::Directory
+        } else if ty.is_file() {
+            FileTypeInner::RegularFile
+        } else if ty.is_symlink() {
+            FileTypeInner::Symlink
+        } else if ty.is_fifo() {
+            FileTypeInner::Fifo
+        } else if ty.is_socket() {
+            FileTypeInner::Socket
+        } else if ty.is_char_device() {
+            FileTypeInner::CharacterDevice
+        } else if ty.is_block_device() {
+            FileTypeInner::BlockDevice
+        } else {
+            FileTypeInner::Unknown
+        };
+        Self(inner)
+    }
+
     pub fn is_dir(&self) -> bool {
         self.0.is_dir()
     }
