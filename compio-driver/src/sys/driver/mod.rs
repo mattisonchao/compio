@@ -1,6 +1,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 cfg_select! {
+    sim => {
+        mod sim;
+        pub use sim::*;
+    }
     windows => {
         mod iocp;
         pub use iocp::*;

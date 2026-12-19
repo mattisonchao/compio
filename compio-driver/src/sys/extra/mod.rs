@@ -1,4 +1,8 @@
 cfg_select! {
+    sim => {
+        mod sim;
+        use sim as sys;
+    }
     windows => {
         mod iocp;
         use iocp as sys;

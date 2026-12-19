@@ -5,6 +5,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(feature = "once_cell_try", feature(once_cell_try))]
 #![allow(unused_features)]
+// The simulation backend replaces the syscall paths that the other backends
+// share, leaving them unused.
+#![cfg_attr(sim, allow(dead_code))]
 #![warn(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
 #![doc(
@@ -42,6 +45,9 @@ pub use driver_type::*;
 
 mod sys;
 pub use sys::{op, *};
+
+#[cfg(sim)]
+pub mod sim;
 
 mod cancel;
 pub use cancel::*;
