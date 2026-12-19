@@ -519,21 +519,28 @@ fn blocking_runs_inline_in_order() {
     let (_world, _guard, mut p) = setup();
     let thread = std::thread::current().id();
     let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut handles = Vec::new();
+    let mut keys = Vec::new();
     for i in 0..3 {
         let order = order.clone();
-        handles.push(p.dispatch_blocking(move || {
+        let op = Asyncify::new(move || {
             assert_eq!(std::thread::current().id(), thread);
             order.lock().unwrap().push(i);
-            i * 10
-        }));
+            BufResult(Ok(i * 10), ())
+        });
+        match p.push(op) {
+            PushEntry::Pending(key) => keys.push(key),
+            PushEntry::Ready(_) => panic!("op completed inside push"),
+        }
     }
     // Nothing runs before the driver polls.
     assert!(order.lock().unwrap().is_empty());
     p.poll(Some(Duration::ZERO)).unwrap();
     assert_eq!(*order.lock().unwrap(), vec![0, 1, 2]);
-    for (i, mut h) in handles.into_iter().enumerate() {
-        assert_eq!(h.try_join().unwrap(), Some(i * 10));
+    for (i, key) in keys.into_iter().enumerate() {
+        let PushEntry::Ready(BufResult(res, _)) = p.pop(key) else {
+            panic!("blocking op did not complete");
+        };
+        assert_eq!(res.unwrap(), i * 10);
     }
 
     let BufResult(res, data) = run(
