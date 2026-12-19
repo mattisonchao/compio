@@ -548,6 +548,7 @@ impl RuntimeBuilder {
             max_interval: *event_interval,
             local_queue_size: *local_queue_size,
             waker: Some(driver.waker()),
+            scheduler: None,
         });
         Ok(Runtime {
             executor: Rc::new(executor),

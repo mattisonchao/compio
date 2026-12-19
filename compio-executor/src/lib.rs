@@ -21,6 +21,7 @@ use crate::{
 pub mod console;
 mod join_handle;
 mod queue;
+mod scheduler;
 mod tag;
 mod task;
 mod util;
@@ -31,6 +32,7 @@ use compio_send_wrapper::SendWrapper;
 pub use console::SpawnMeta;
 use crossbeam_queue::SegQueue;
 pub use join_handle::{JoinError, JoinHandle, ResumeUnwind};
+pub use scheduler::{Runnable, Scheduler, SchedulerFactory, TaskKey};
 pub use tag::TaskTag;
 use util::panic_guard;
 
@@ -114,6 +116,12 @@ pub struct ExecutorConfig {
     /// This is useful for waking up drivers that switch to kernel state when
     /// idle.
     pub waker: Option<Waker>,
+
+    /// Decides the order in which runnable tasks are polled. Defaults to
+    /// `None`, which polls them in FIFO order.
+    ///
+    /// The factory is called once, when the executor is created.
+    pub scheduler: Option<SchedulerFactory>,
 }
 
 impl Default for ExecutorConfig {
@@ -122,6 +130,7 @@ impl Default for ExecutorConfig {
             local_queue_size: 64,
             max_interval: 61,
             waker: None,
+            scheduler: None,
         }
     }
 }
@@ -169,7 +178,10 @@ impl Executor {
             waker: config.waker.take(),
             sync: SegQueue::new(),
             pending: AtomicUsize::new(0),
-            queue: SendWrapper::new(TaskQueue::new(config.local_queue_size)),
+            queue: SendWrapper::new(TaskQueue::new(
+                config.local_queue_size,
+                config.scheduler.as_ref().map(SchedulerFactory::build),
+            )),
         }));
 
         Self {
@@ -215,7 +227,8 @@ impl Executor {
     }
 
     /// Retrieve all sync tasks, schedule those to the tail of `hot` queue
-    /// and run at most [`max_interval`] tasks.
+    /// and run at most [`max_interval`] tasks, in FIFO order or in the order
+    /// of the [scheduler](ExecutorConfig::scheduler).
     ///
     /// Running start with `hot` tasks, then `cold` ones. Finished tasks will
     /// be pushed back to tail of `cold` queue.
