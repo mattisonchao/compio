@@ -89,6 +89,7 @@ pub(crate) fn spawn_blocking_named<T: Send + 'static>(
     }
 }
 
+#[cfg_attr(sim, allow(dead_code))]
 pub(crate) async fn spawn_blocking_with<T, R, F>(fd: SharedFd<T>, f: F) -> io::Result<R>
 where
     T: Sync + 'static,

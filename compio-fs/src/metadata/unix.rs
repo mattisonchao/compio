@@ -50,12 +50,20 @@ pub async fn symlink_metadata_at(
     metadata_impl(dir.to_shared_fd(), path, false).await
 }
 
+#[cfg(not(sim))]
 pub async fn set_permissions(path: impl AsRef<Path>, perm: Permissions) -> io::Result<()> {
     let path = path.as_ref().to_path_buf();
     crate::spawn_blocking_named("fs::set_permissions", move || {
         std::fs::set_permissions(path, perm)
     })
     .await
+}
+
+/// The simulation world keeps the permission bits.
+#[cfg(sim)]
+pub async fn set_permissions(path: impl AsRef<Path>, perm: Permissions) -> io::Result<()> {
+    let path = path_string(path)?;
+    compio_driver::sim::with_world(|w| w.set_permissions(None, &path, perm.mode()))
 }
 
 #[derive(Clone)]
