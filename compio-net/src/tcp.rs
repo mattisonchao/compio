@@ -82,7 +82,7 @@ impl TcpListener {
         super::each_addr(addr, |addr| async move {
             let sa = SockAddr::from(addr);
             let socket = Socket::new(sa.domain(), Type::STREAM, Some(Protocol::TCP)).await?;
-            socket.socket.set_reuse_address(true)?;
+            socket.sys().set_reuse_address(true)?;
             socket.bind(&sa).await?;
             socket.listen(128).await?;
             Ok(Self { inner: socket })
@@ -169,7 +169,7 @@ impl TcpListener {
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 
     /// Gets the value of the `IP_TTL` option for this socket.
@@ -178,7 +178,7 @@ impl TcpListener {
     ///
     /// [`set_ttl_v4`]: method@Self::set_ttl_v4
     pub fn ttl_v4(&self) -> io::Result<u32> {
-        self.inner.socket.ttl_v4()
+        self.inner.sys().ttl_v4()
     }
 
     /// Sets the value for the `IP_TTL` option on this socket.
@@ -186,7 +186,7 @@ impl TcpListener {
     /// This value sets the time-to-live field that is used in every packet sent
     /// from this socket.
     pub fn set_ttl_v4(&self, ttl: u32) -> io::Result<()> {
-        self.inner.socket.set_ttl_v4(ttl)
+        self.inner.sys().set_ttl_v4(ttl)
     }
 }
 
@@ -314,7 +314,7 @@ impl TcpStream {
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 
     /// Splits a [`TcpStream`] into a read half and a write half, which can be
@@ -361,7 +361,7 @@ impl TcpStream {
     /// For more information about this option, see
     /// [`TcpStream::set_nodelay`].
     pub fn nodelay(&self) -> io::Result<bool> {
-        self.inner.socket.tcp_nodelay()
+        self.inner.sys().tcp_nodelay()
     }
 
     /// Sets the value of the TCP_NODELAY option on this socket.
@@ -372,7 +372,7 @@ impl TcpStream {
     /// buffered until there is a sufficient amount to send out,
     /// thereby avoiding the frequent sending of small packets.
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
-        self.inner.socket.set_tcp_nodelay(nodelay)
+        self.inner.sys().set_tcp_nodelay(nodelay)
     }
 
     /// Gets the value of the `TCP_QUICKACK` option on this socket.
@@ -385,7 +385,7 @@ impl TcpStream {
         target_os = "cygwin",
     ))]
     pub fn quickack(&self) -> io::Result<bool> {
-        self.inner.socket.tcp_quickack()
+        self.inner.sys().tcp_quickack()
     }
 
     /// Enable or disable `TCP_QUICKACK`.
@@ -399,19 +399,19 @@ impl TcpStream {
         target_os = "cygwin",
     ))]
     pub fn set_quickack(&self, quickack: bool) -> io::Result<()> {
-        self.inner.socket.set_tcp_quickack(quickack)
+        self.inner.sys().set_tcp_quickack(quickack)
     }
 
     /// Reads the linger duration for this socket by getting the `SO_LINGER`
     /// option.
     pub fn linger(&self) -> io::Result<Option<Duration>> {
-        self.inner.socket.linger()
+        self.inner.sys().linger()
     }
 
     /// Sets a linger duration of zero on this socket by setting the `SO_LINGER`
     /// option.
     pub fn set_zero_linger(&self) -> io::Result<()> {
-        self.inner.socket.set_linger(Some(Duration::ZERO))
+        self.inner.sys().set_linger(Some(Duration::ZERO))
     }
 
     /// Gets the value of the `IP_TTL` option for this socket.
@@ -420,7 +420,7 @@ impl TcpStream {
     ///
     /// [`set_ttl_v4`]: TcpStream::set_ttl_v4
     pub fn ttl_v4(&self) -> io::Result<u32> {
-        self.inner.socket.ttl_v4()
+        self.inner.sys().ttl_v4()
     }
 
     /// Sets the value for the `IP_TTL` option on this socket.
@@ -428,7 +428,7 @@ impl TcpStream {
     /// This value sets the time-to-live field that is used in every packet sent
     /// from this socket.
     pub fn set_ttl_v4(&self, ttl: u32) -> io::Result<()> {
-        self.inner.socket.set_ttl_v4(ttl)
+        self.inner.sys().set_ttl_v4(ttl)
     }
 
     /// Sends out-of-band data on this socket.
@@ -843,22 +843,22 @@ impl TcpSocket {
 
     /// Sets value for the `SO_KEEPALIVE` option on this socket.
     pub fn set_keepalive(&self, keepalive: bool) -> io::Result<()> {
-        self.inner.socket.set_keepalive(keepalive)
+        self.inner.sys().set_keepalive(keepalive)
     }
 
     /// Gets the value of the `SO_KEEPALIVE` option on this socket.
     pub fn keepalive(&self) -> io::Result<bool> {
-        self.inner.socket.keepalive()
+        self.inner.sys().keepalive()
     }
 
     /// Allows the socket to bind to an in-use address.
     pub fn set_reuseaddr(&self, reuseaddr: bool) -> io::Result<()> {
-        self.inner.socket.set_reuse_address(reuseaddr)
+        self.inner.sys().set_reuse_address(reuseaddr)
     }
 
     /// Retrieves the value set for `SO_REUSEADDR` on this socket.
     pub fn reuseaddr(&self) -> io::Result<bool> {
-        self.inner.socket.reuse_address()
+        self.inner.sys().reuse_address()
     }
 
     /// Allows the socket to bind to an in-use port. Only available for
@@ -870,7 +870,7 @@ impl TcpSocket {
         not(target_os = "cygwin"),
     ))]
     pub fn set_reuseport(&self, reuseport: bool) -> io::Result<()> {
-        self.inner.socket.set_reuse_port(reuseport)
+        self.inner.sys().set_reuse_port(reuseport)
     }
 
     /// Allows the socket to bind to an in-use port. Only available for
@@ -882,14 +882,14 @@ impl TcpSocket {
         not(target_os = "cygwin"),
     ))]
     pub fn reuseport(&self) -> io::Result<bool> {
-        self.inner.socket.reuse_port()
+        self.inner.sys().reuse_port()
     }
 
     /// Sets the size of the TCP send buffer on this socket.
     ///
     /// On most operating systems, this sets the `SO_SNDBUF` socket option.
     pub fn set_send_buffer_size(&self, size: u32) -> io::Result<()> {
-        self.inner.socket.set_send_buffer_size(size as usize)
+        self.inner.sys().set_send_buffer_size(size as usize)
     }
 
     /// Returns the size of the TCP send buffer for this socket.
@@ -897,14 +897,14 @@ impl TcpSocket {
     /// On most operating systems, this is the value of the `SO_SNDBUF` socket
     /// option.
     pub fn send_buffer_size(&self) -> io::Result<u32> {
-        self.inner.socket.send_buffer_size().map(|n| n as u32)
+        self.inner.sys().send_buffer_size().map(|n| n as u32)
     }
 
     /// Sets the size of the TCP receive buffer on this socket.
     ///
     /// On most operating systems, this sets the `SO_RCVBUF` socket option.
     pub fn set_recv_buffer_size(&self, size: u32) -> io::Result<()> {
-        self.inner.socket.set_recv_buffer_size(size as usize)
+        self.inner.sys().set_recv_buffer_size(size as usize)
     }
 
     /// Returns the size of the TCP receive buffer for this socket.
@@ -912,19 +912,19 @@ impl TcpSocket {
     /// On most operating systems, this is the value of the `SO_RCVBUF` socket
     /// option.
     pub fn recv_buffer_size(&self) -> io::Result<u32> {
-        self.inner.socket.recv_buffer_size().map(|n| n as u32)
+        self.inner.sys().recv_buffer_size().map(|n| n as u32)
     }
 
     /// Sets a linger duration of zero on this socket by setting the `SO_LINGER`
     /// option.
     pub fn set_zero_linger(&self) -> io::Result<()> {
-        self.inner.socket.set_linger(Some(Duration::ZERO))
+        self.inner.sys().set_linger(Some(Duration::ZERO))
     }
 
     /// Reads the linger duration for this socket by getting the `SO_LINGER`
     /// option.
     pub fn linger(&self) -> io::Result<Option<Duration>> {
-        self.inner.socket.linger()
+        self.inner.sys().linger()
     }
 
     /// Sets the value of the `TCP_NODELAY` option on this socket.
@@ -935,7 +935,7 @@ impl TcpSocket {
     /// is a sufficient amount to send out, thereby avoiding the frequent
     /// sending of small packets.
     pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
-        self.inner.socket.set_tcp_nodelay(nodelay)
+        self.inner.sys().set_tcp_nodelay(nodelay)
     }
 
     /// Gets the value of the `TCP_NODELAY` option on this socket.
@@ -944,7 +944,7 @@ impl TcpSocket {
     ///
     /// [`set_nodelay`]: TcpSocket::set_nodelay
     pub fn nodelay(&self) -> io::Result<bool> {
-        self.inner.socket.tcp_nodelay()
+        self.inner.sys().tcp_nodelay()
     }
 
     /// Gets the value of the `IPV6_TCLASS` option for this socket.
@@ -964,7 +964,7 @@ impl TcpSocket {
         target_os = "cygwin",
     ))]
     pub fn tclass_v6(&self) -> io::Result<u32> {
-        self.inner.socket.tclass_v6()
+        self.inner.sys().tclass_v6()
     }
 
     /// Sets the value for the `IPV6_TCLASS` option on this socket.
@@ -987,7 +987,7 @@ impl TcpSocket {
         target_os = "cygwin",
     ))]
     pub fn set_tclass_v6(&self, tclass: u32) -> io::Result<()> {
-        self.inner.socket.set_tclass_v6(tclass)
+        self.inner.sys().set_tclass_v6(tclass)
     }
 
     /// Gets the value of the `IP_TOS` option for this socket.
@@ -1003,7 +1003,7 @@ impl TcpSocket {
         target_os = "haiku"
     )))]
     pub fn tos_v4(&self) -> io::Result<u32> {
-        self.inner.socket.tos_v4()
+        self.inner.sys().tos_v4()
     }
 
     /// Sets the value for the `IP_TOS` option on this socket.
@@ -1024,7 +1024,7 @@ impl TcpSocket {
         target_os = "haiku"
     )))]
     pub fn set_tos_v4(&self, tos: u32) -> io::Result<()> {
-        self.inner.socket.set_tos_v4(tos)
+        self.inner.sys().set_tos_v4(tos)
     }
 
     /// Gets the value for the `SO_BINDTODEVICE` option on this socket
@@ -1032,7 +1032,7 @@ impl TcpSocket {
     /// Returns the interface name of the device to which this socket is bound.
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux",))]
     pub fn device(&self) -> io::Result<Option<Vec<u8>>> {
-        self.inner.socket.device()
+        self.inner.sys().device()
     }
 
     /// Sets the value for the `SO_BINDTODEVICE` option on this socket
@@ -1044,7 +1044,7 @@ impl TcpSocket {
     /// If `interface` is `None` or an empty string it removes the binding.
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
     pub fn bind_device(&self, interface: Option<&[u8]>) -> io::Result<()> {
-        self.inner.socket.bind_device(interface)
+        self.inner.sys().bind_device(interface)
     }
 
     /// Gets the local address of this socket.
@@ -1058,7 +1058,7 @@ impl TcpSocket {
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 
     /// Binds the socket to the given address.
