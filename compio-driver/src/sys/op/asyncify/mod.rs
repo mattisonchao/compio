@@ -12,6 +12,9 @@ mod iocp;
 #[cfg(stub)]
 mod stub;
 
+#[cfg(sim)]
+mod sim;
+
 /// Spawn a blocking function in the thread pool.
 pub struct Asyncify<F, D> {
     pub(crate) f: Option<F>,

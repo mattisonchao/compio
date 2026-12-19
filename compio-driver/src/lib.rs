@@ -5,6 +5,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(feature = "once_cell_try", feature(once_cell_try))]
 #![allow(unused_features)]
+// The simulation backend replaces the syscall paths that the other backends
+// share, leaving them unused.
+#![cfg_attr(sim, allow(dead_code))]
 #![warn(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
 #![doc(
@@ -42,6 +45,9 @@ pub use driver_type::*;
 
 mod sys;
 pub use sys::{op, *};
+
+#[cfg(sim)]
+pub mod sim;
 
 mod cancel;
 pub use cancel::*;
@@ -185,10 +191,16 @@ impl Proactor {
 
     /// Run a task on the same workers as the driver's blocking operations.
     ///
+    /// With the simulation backend (`--cfg compio_sim`) no thread is used:
+    /// the task runs on the driver's thread at the start of its next poll.
+    ///
     /// # Panics
     ///
     /// Panics if the pool's thread limit is zero.
     pub fn dispatch_blocking<D: Dispatchable>(&self, task: D) -> SpawnHandle<D::Output> {
+        #[cfg(sim)]
+        return self.driver.dispatch_blocking(task);
+        #[cfg(not(sim))]
         self.driver.blocking_pool().dispatch_with(&Oneshot, task)
     }
 

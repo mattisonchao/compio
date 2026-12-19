@@ -106,6 +106,9 @@ once_cell_try = []
 proc_macro_diagnostic = ["dep:compile_warning"]
 nightly = ["once_cell_try", "proc_macro_diagnostic"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }
+
 [[test]]
 name = "buffer_pool"
 
