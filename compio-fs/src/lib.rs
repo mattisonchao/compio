@@ -32,6 +32,8 @@ mod utils;
 pub use utils::*;
 
 #[cfg(unix)]
+mod lock;
+#[cfg(unix)]
 mod read_dir;
 #[cfg(unix)]
 pub use read_dir::*;
