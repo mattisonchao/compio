@@ -18,7 +18,6 @@ use compio_driver::{
     op::{CreateSocket, Recv, RecvFlags},
     sim::{self, OpCx, RecvMeta, SimHandle, SimWorld},
 };
-use socket2::Socket;
 
 /// A world whose sockets return one byte per read, counting up.
 #[derive(Default)]
@@ -79,7 +78,7 @@ fn tiny_reads_into_a_large_buffer_are_linear() {
         CreateSocket::new(libc::AF_INET, libc::SOCK_STREAM, 0),
     );
     res.unwrap();
-    let fd = SharedFd::new(Socket::from(op.into_inner()));
+    let fd = SharedFd::new(op.into_inner());
 
     let start = Instant::now();
     let mut buf = Vec::<u8>::with_capacity(CAPACITY);
