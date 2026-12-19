@@ -136,6 +136,26 @@ impl RecvMeta {
     }
 }
 
+/// An entry of [`SimWorld::read_dir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimDirEntry {
+    /// The file name, without the directory.
+    pub name: std::ffi::OsString,
+    /// The file type bits of `st_mode` (`S_IFREG`, `S_IFDIR`, ...).
+    pub file_type: u32,
+    /// The inode number.
+    pub ino: u64,
+}
+
+/// The kind of an advisory file lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LockKind {
+    /// Many holders may share it.
+    Shared,
+    /// One holder only.
+    Exclusive,
+}
+
 /// The error returned by the default implementation of every method.
 pub fn unsupported() -> io::Error {
     io::Error::new(
@@ -528,6 +548,37 @@ pub trait SimWorld {
     fn set_file_permissions(&self, h: SimHandle, mode: u32) -> io::Result<()> {
         Err(unsupported())
     }
+
+    /// List a directory. The order is the world's; `.` and `..` are not
+    /// included.
+    fn read_dir(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+    ) -> Poll<io::Result<Vec<SimDirEntry>>> {
+        unsupported_op()
+    }
+
+    /// Take an advisory lock on an open file, as `flock(2)` does: the lock
+    /// belongs to the open handle, and a second handle of the same file
+    /// conflicts. Without `wait`, a conflict fails with `EWOULDBLOCK`; with
+    /// it, the op stays pending until the lock can be taken.
+    fn lock(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        kind: LockKind,
+        wait: bool,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Release the lock held through a handle. Closing the handle releases it
+    /// too.
+    fn unlock(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
 }
 
 /// The per-thread simulation state: the world and the fd table.
@@ -813,4 +864,48 @@ pub(crate) fn init_buf(buf: &mut [std::mem::MaybeUninit<u8>]) -> &mut [u8] {
     }
     // SAFETY: every byte was just initialized.
     unsafe { &mut *(buf as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) }
+}
+
+/// An operation that calls the world directly, for compio crates whose calls
+/// have no kernel op (listing a directory, file locks).
+///
+/// `f` is offered to the world like any op: it returns `Pending` after storing
+/// the waker, and is called again after a wake. Its value is available from
+/// [`IntoInner`](compio_buf::IntoInner) once the op completed.
+pub struct WorldCall<F, T> {
+    f: F,
+    value: Option<T>,
+}
+
+impl<F, T> WorldCall<F, T>
+where
+    F: FnMut(&dyn SimWorld, &mut OpCx<'_>) -> Poll<io::Result<T>>,
+{
+    /// Create the op.
+    pub fn new(f: F) -> Self {
+        Self { f, value: None }
+    }
+
+    pub(crate) fn call(
+        &mut self,
+        world: &dyn SimWorld,
+        cx: &mut OpCx<'_>,
+    ) -> Poll<io::Result<usize>> {
+        match (self.f)(world, cx) {
+            Poll::Ready(Ok(value)) => {
+                self.value = Some(value);
+                Poll::Ready(Ok(0))
+            }
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<F, T> compio_buf::IntoInner for WorldCall<F, T> {
+    type Inner = Option<T>;
+
+    fn into_inner(self) -> Self::Inner {
+        self.value
+    }
 }
