@@ -541,42 +541,70 @@ thread_local! {
     static CONTEXT: RefCell<Option<Rc<Context>>> = const { RefCell::new(None) };
 }
 
-/// Install `world` on the current thread. Drivers built on this thread, and
-/// the sync calls of compio-net and compio-fs, use it.
-///
-/// Fails with [`AlreadyExists`](io::ErrorKind::AlreadyExists) when a world is
-/// already installed. The world is removed when the guard drops; drivers
-/// built before keep using it.
-pub fn install(world: Rc<dyn SimWorld>) -> io::Result<WorldGuard> {
-    let ctx = Rc::new(Context {
-        world,
-        fds: RefCell::new(FdTable::new()?),
-        next_op: Cell::new(1),
-    });
-    CONTEXT.with_borrow_mut(|slot| {
-        if slot.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "a SimWorld is already installed on this thread",
-            ));
-        }
-        *slot = Some(ctx);
-        Ok(WorldGuard {
+/// A world together with its fd table: what a thread runs against while the
+/// context is [entered](SimContext::enter).
+#[derive(Clone)]
+pub struct SimContext(Rc<Context>);
+
+impl SimContext {
+    /// Create a context for `world`, with an empty fd table.
+    pub fn new(world: Rc<dyn SimWorld>) -> io::Result<Self> {
+        Ok(Self(Rc::new(Context {
+            world,
+            fds: RefCell::new(FdTable::new()?),
+            next_op: Cell::new(1),
+        })))
+    }
+
+    /// The world of this context.
+    pub fn world(&self) -> Rc<dyn SimWorld> {
+        self.0.world.clone()
+    }
+
+    /// Make this the current context of the thread until the guard drops,
+    /// which restores the previous one. Contexts may nest.
+    ///
+    /// Drivers built while it is current use it for their whole life; the
+    /// sync calls of compio-net and compio-fs use whichever is current.
+    pub fn enter(&self) -> WorldGuard {
+        let previous = CONTEXT.with_borrow_mut(|slot| slot.replace(self.0.clone()));
+        WorldGuard {
+            previous,
             _p: std::marker::PhantomData,
-        })
-    })
+        }
+    }
 }
 
-/// Removes the installed world when dropped.
-#[must_use = "dropping the guard uninstalls the world"]
-#[derive(Debug)]
+impl fmt::Debug for SimContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SimContext").finish_non_exhaustive()
+    }
+}
+
+/// Install `world` on the current thread, in a new [`SimContext`], until the
+/// guard drops. Drivers built on this thread, and the sync calls of
+/// compio-net and compio-fs, use it.
+pub fn install(world: Rc<dyn SimWorld>) -> io::Result<WorldGuard> {
+    Ok(SimContext::new(world)?.enter())
+}
+
+/// Restores the previous context of the thread when dropped.
+#[must_use = "dropping the guard leaves the context"]
 pub struct WorldGuard {
+    previous: Option<Rc<Context>>,
     _p: std::marker::PhantomData<*const ()>,
+}
+
+impl fmt::Debug for WorldGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorldGuard").finish_non_exhaustive()
+    }
 }
 
 impl Drop for WorldGuard {
     fn drop(&mut self) {
-        CONTEXT.with_borrow_mut(|slot| *slot = None);
+        let previous = self.previous.take();
+        CONTEXT.with_borrow_mut(|slot| *slot = previous);
     }
 }
 
