@@ -666,6 +666,7 @@ impl RuntimeBuilder {
         let executor = Executor::with_config(ExecutorConfig {
             waker: Some(driver.waker()),
             timer: executor_config.timer.clone(),
+            scheduler: executor_config.scheduler.clone(),
             ..*executor_config
         });
         Ok(Runtime {
