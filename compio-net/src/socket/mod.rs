@@ -14,6 +14,8 @@ use compio_buf::{
 use compio_driver::op::Disconnect;
 #[cfg(unix)]
 use compio_driver::op::{Bind, CreateSocket, Listen, ShutdownSocket};
+#[cfg(not(compio_sim))]
+use compio_driver::syscall;
 use compio_driver::{
     AsFd, AsRawFd, BorrowedFd, BufferRef, OpCode, RawFd, ResultTakeBuffer, SharedFd, TakeBuffer,
     ToSharedFd,
@@ -24,7 +26,6 @@ use compio_driver::{
         Send, SendFlags, SendMsg, SendMsgZc, SendTo, SendToVectored, SendToVectoredZc, SendToZc,
         SendVectored, SendVectoredZc, SendZc, VecBufResultExt,
     },
-    syscall,
 };
 use compio_runtime::{Attacher, Runtime, SubmitMulti, SubmitMultiStream, fd::PollFd};
 use futures_util::{Stream, StreamExt};
@@ -57,6 +58,18 @@ cfg_select! {
     }
 }
 
+#[cfg(compio_sim)]
+mod sim;
+#[cfg(compio_sim)]
+pub(crate) use sim::{get_into as sim_get_option, set_raw as sim_set_option};
+
+/// The socket type behind [`SocketWithState`]: under `--cfg compio_sim` a shim
+/// whose queries and options go to the simulation world.
+#[cfg(not(compio_sim))]
+type Inner = Socket2;
+#[cfg(compio_sim)]
+type Inner = sim::SimSocket;
+
 cfg_select! {
     windows => {
         #[path = "windows.rs"]
@@ -75,13 +88,15 @@ cfg_select! {
 /// A socket handle together with the state that belongs to it.
 #[derive(Debug)]
 pub struct SocketWithState {
-    inner: Socket2,
+    inner: Inner,
     #[allow(dead_code)]
     state: SocketState,
 }
 
 impl SocketWithState {
     fn new(inner: Socket2) -> Self {
+        #[cfg(compio_sim)]
+        let inner = sim::SimSocket(inner);
         Self {
             inner,
             state: SocketState::new(),
@@ -89,12 +104,15 @@ impl SocketWithState {
     }
 
     fn into_inner(self) -> Socket2 {
+        #[cfg(compio_sim)]
+        return self.inner.0;
+        #[cfg(not(compio_sim))]
         self.inner
     }
 }
 
 impl Deref for SocketWithState {
-    type Target = Socket2;
+    type Target = Inner;
 
     fn deref(&self) -> &Self::Target {
         &self.inner
@@ -594,20 +612,34 @@ impl Socket {
 
     #[cfg(unix)]
     pub unsafe fn get_socket_option<T: Copy>(&self, level: i32, name: i32) -> io::Result<T> {
-        let mut value: MaybeUninit<T> = MaybeUninit::uninit();
-        let mut len = size_of::<T>() as libc::socklen_t;
-        syscall!(libc::getsockopt(
-            self.socket.as_raw_fd(),
-            level,
-            name,
-            value.as_mut_ptr() as _,
-            &mut len
-        ))
-        .map(|_| {
-            debug_assert_eq!(len as usize, size_of::<T>());
-            // SAFETY: The value is initialized by `getsockopt`.
-            unsafe { value.assume_init() }
-        })
+        #[cfg(compio_sim)]
+        {
+            let mut value: MaybeUninit<T> = MaybeUninit::zeroed();
+            // SAFETY: the bytes of `value` are initialized (zeroed) and owned here.
+            let buf = unsafe {
+                std::slice::from_raw_parts_mut(value.as_mut_ptr().cast::<u8>(), size_of::<T>())
+            };
+            sim_get_option(self.socket.as_raw_fd(), level, name, buf)?;
+            // SAFETY: the caller guarantees that `T` matches the option.
+            Ok(unsafe { value.assume_init() })
+        }
+        #[cfg(not(compio_sim))]
+        {
+            let mut value: MaybeUninit<T> = MaybeUninit::uninit();
+            let mut len = size_of::<T>() as libc::socklen_t;
+            syscall!(libc::getsockopt(
+                self.socket.as_raw_fd(),
+                level,
+                name,
+                value.as_mut_ptr() as _,
+                &mut len
+            ))
+            .map(|_| {
+                debug_assert_eq!(len as usize, size_of::<T>());
+                // SAFETY: The value is initialized by `getsockopt`.
+                unsafe { value.assume_init() }
+            })
+        }
     }
 
     #[cfg(windows)]
@@ -638,6 +670,15 @@ impl Socket {
         name: i32,
         value: &T,
     ) -> io::Result<()> {
+        #[cfg(compio_sim)]
+        {
+            // SAFETY: the caller guarantees that `T` is the plain value of the option.
+            let bytes = unsafe {
+                std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>())
+            };
+            sim_set_option(self.socket.as_raw_fd(), level, name, bytes)
+        }
+        #[cfg(not(compio_sim))]
         syscall!(libc::setsockopt(
             self.socket.as_raw_fd(),
             level,

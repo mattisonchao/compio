@@ -32,6 +32,9 @@ socket2 = { workspace = true }
 synchrony = { workspace = true }
 pin-project-lite = { workspace = true }
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }
+
 [target.'cfg(windows)'.dependencies]
 widestring = { workspace = true }
 windows-sys = { workspace = true, features = [
