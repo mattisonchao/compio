@@ -857,15 +857,6 @@ impl FdTable {
     }
 }
 
-/// Zero-fill an uninitialized buffer so that the world can write to it.
-pub(crate) fn init_buf(buf: &mut [std::mem::MaybeUninit<u8>]) -> &mut [u8] {
-    for b in buf.iter_mut() {
-        b.write(0);
-    }
-    // SAFETY: every byte was just initialized.
-    unsafe { &mut *(buf as *mut [std::mem::MaybeUninit<u8>] as *mut [u8]) }
-}
-
 /// An operation that calls the world directly, for compio crates whose calls
 /// have no kernel op (listing a directory, file locks).
 ///
