@@ -20,7 +20,7 @@ use compio_net::ToSocketAddrsAsync;
 use compio_net::UdpSocket;
 use compio_runtime::{JoinHandle, SpawnMeta};
 use flume::{Receiver, Sender, unbounded};
-use futures_util::{FutureExt, StreamExt, future, select, task::AtomicWaker};
+use futures_util::{FutureExt, StreamExt, future, task::AtomicWaker};
 use quinn_proto::{
     ClientConfig, ConnectError, ConnectionError, ConnectionHandle, DatagramEvent, EndpointConfig,
     EndpointEvent, ServerConfig, Transmit, VarInt,
@@ -315,27 +315,41 @@ impl EndpointInner {
         let mut event_stream = self.events.1.stream().ready_chunks(100);
 
         loop {
-            let mut state = select! {
-                BufResult(res, recv_buf) = recv_fut => {
-                    let mut state = self.state.lock();
-                    match res {
-                        Ok(meta) => state.handle_data(meta, &recv_buf, respond_fn),
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
-                        #[cfg(windows)]
-                        Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PORT_UNREACHABLE as _) => {}
-                        Err(e) => break Err(e),
-                    }
-                    recv_fut.set(self.socket.recv(recv_buf).fuse());
-                    state
-                },
-                events = event_stream.select_next_some() => {
-                    let mut state = self.state.lock();
-                    for (ch, event) in events {
-                        state.handle_event(ch, event);
-                    }
-                    state
-                },
-            };
+            // Poll both sources in a fixed order and handle both if they are
+            // ready, rather than picking one ready source at random. The
+            // outcome then depends only on which sources are ready, so a
+            // deterministic runtime can reproduce it, and neither source can
+            // starve the other.
+            let (events, recv) = poll_fn(|cx| {
+                let events = match event_stream.poll_next_unpin(cx) {
+                    Poll::Ready(Some(events)) => Some(events),
+                    _ => None,
+                };
+                let recv = recv_fut.as_mut().poll(cx);
+                if events.is_some() || recv.is_ready() {
+                    Poll::Ready((events, recv))
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+
+            let mut state = self.state.lock();
+            // Apply the connections' events first, so that incoming datagrams
+            // are routed against up-to-date connection state.
+            for (ch, event) in events.into_iter().flatten() {
+                state.handle_event(ch, event);
+            }
+            if let Poll::Ready(BufResult(res, recv_buf)) = recv {
+                match res {
+                    Ok(meta) => state.handle_data(meta, &recv_buf, respond_fn),
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                    #[cfg(windows)]
+                    Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_PORT_UNREACHABLE as _) => {}
+                    Err(e) => break Err(e),
+                }
+                recv_fut.set(self.socket.recv(recv_buf).fuse());
+            }
 
             if state.exit_on_idle && state.is_idle() {
                 break Ok(());
