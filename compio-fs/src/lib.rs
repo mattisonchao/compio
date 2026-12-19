@@ -31,6 +31,11 @@ pub use stdio::*;
 mod utils;
 pub use utils::*;
 
+#[cfg(unix)]
+mod read_dir;
+#[cfg(unix)]
+pub use read_dir::*;
+
 #[cfg(dirfd)]
 mod dirfd;
 #[cfg(dirfd)]
