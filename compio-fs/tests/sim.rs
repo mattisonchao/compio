@@ -21,6 +21,7 @@ use compio_runtime::Runtime;
 
 #[derive(Default)]
 struct World {
+    locks: RefCell<Vec<String>>,
     modes: RefCell<Vec<(Option<u64>, CString, u32)>>,
 }
 
@@ -64,6 +65,48 @@ impl SimWorld for World {
             .push((Some(h.get()), CString::default(), mode));
         Ok(())
     }
+
+    fn read_dir(
+        &self,
+        _: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+    ) -> Poll<io::Result<Vec<sim::SimDirEntry>>> {
+        assert_eq!((dir, path), (None, c"/data"));
+        Poll::Ready(Ok(vec![
+            sim::SimDirEntry {
+                name: "a".into(),
+                file_type: libc::S_IFREG,
+                ino: 3,
+            },
+            sim::SimDirEntry {
+                name: "sub".into(),
+                file_type: libc::S_IFDIR,
+                ino: 4,
+            },
+        ]))
+    }
+
+    fn lock(
+        &self,
+        _: &mut OpCx<'_>,
+        h: SimHandle,
+        kind: sim::LockKind,
+        wait: bool,
+    ) -> Poll<io::Result<()>> {
+        self.locks
+            .borrow_mut()
+            .push(format!("{} {kind:?} {wait}", h.get()));
+        if self.locks.borrow().len() > 1 && !wait {
+            return Poll::Ready(Err(io::ErrorKind::WouldBlock.into()));
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn unlock(&self, _: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<()>> {
+        self.locks.borrow_mut().push(format!("{} unlock", h.get()));
+        Poll::Ready(Ok(()))
+    }
 }
 
 #[test]
@@ -90,5 +133,31 @@ fn permissions_and_metadata() {
             (None, c"/data/b".to_owned(), 0o666),
             (Some(7), CString::default(), 0o644),
         ]
+    );
+}
+
+#[test]
+fn read_dir_and_locks() {
+    let world = Rc::new(World::default());
+    let _guard = sim::install(world.clone()).unwrap();
+    Runtime::new().unwrap().block_on(async {
+        let entries: Vec<_> = compio_fs::read_dir("/data")
+            .await
+            .unwrap()
+            .map(|e| (e.path(), e.file_type().is_dir()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![("/data/a".into(), false), ("/data/sub".into(), true)]
+        );
+
+        let file = File::create("/data/a").await.unwrap();
+        file.lock().await.unwrap();
+        assert!(!file.try_lock_shared().await.unwrap());
+        file.unlock().await.unwrap();
+    });
+    assert_eq!(
+        *world.locks.borrow(),
+        vec!["7 Exclusive true", "7 Shared false", "7 unlock"]
     );
 }
