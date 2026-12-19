@@ -11,5 +11,7 @@ fn main() {
         gnulinux: { all(target_os = "linux", target_env = "gnu") },
         linux_all: { any(target_os = "linux", target_os = "android") },
         dirfd: { feature = "dir" },
+        // The simulation backend of compio-driver, selected by `--cfg compio_sim`.
+        sim: { all(compio_sim, target_os = "linux") },
     }
 }
