@@ -3,7 +3,7 @@ use std::{fmt::Debug, ptr::NonNull};
 use compio_send_wrapper::SendWrapper;
 use slotmap::new_key_type;
 
-use crate::{Shared, console::SpawnMeta, task::Task, util::assert_not_impl};
+use crate::{Shared, TaskTag, console::SpawnMeta, task::Task, util::assert_not_impl};
 
 new_key_type! { pub struct TaskId; }
 
@@ -52,6 +52,7 @@ struct Item {
     prev: Option<TaskId>,
     next: Option<TaskId>,
     task: Option<Task>,
+    tag: TaskTag,
     is_hot: bool,
 }
 
@@ -110,13 +111,14 @@ impl TaskQueue {
         self.hot_head().is_some()
     }
 
-    pub fn take(&self, key: TaskId) -> Option<Task> {
+    /// Take a task out for polling, together with its tag.
+    pub fn take(&self, key: TaskId) -> Option<(Task, TaskTag)> {
         unsafe {
             self.with_inner(|inner| {
-                inner
-                    .map
-                    .get_mut(key)
-                    .map(|item| item.task.take().expect("Task has already been taken"))
+                inner.map.get_mut(key).map(|item| {
+                    let task = item.task.take().expect("Task has already been taken");
+                    (task, item.tag)
+                })
             })
         }
     }
@@ -137,6 +139,7 @@ impl TaskQueue {
         tracker: SendWrapper<()>,
         future: F,
         meta: SpawnMeta,
+        tag: TaskTag,
     ) -> Task {
         unsafe {
             self.with_inner(|inner| {
@@ -148,6 +151,7 @@ impl TaskQueue {
                         prev: None,
                         next: None,
                         task: Some(ptr),
+                        tag,
                         is_hot: true,
                     }
                 });
