@@ -303,11 +303,20 @@ fn needs_a_world() {
 }
 
 #[test]
-fn install_twice_fails() {
-    let world = Rc::new(Loopback::default());
-    let _guard = sim::install(world.clone()).unwrap();
-    let err = sim::install(world).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+fn contexts_nest() {
+    let (_world, _guard, mut p) = setup();
+    let s = socket(&mut p);
+    let raw = s.as_raw_fd();
+    assert_eq!(sim::handle_of(raw).unwrap(), SimHandle::new(1));
+    {
+        // Another context has its own fd table.
+        let other = sim::SimContext::new(Rc::new(Loopback::default())).unwrap();
+        let _inner = other.enter();
+        assert!(sim::handle_of(raw).is_err());
+        // The driver keeps the context it was built in.
+        run(&mut p, Listen::new(s.clone(), 1)).0.unwrap();
+    }
+    assert_eq!(sim::handle_of(raw).unwrap(), SimHandle::new(1));
 }
 
 #[test]
