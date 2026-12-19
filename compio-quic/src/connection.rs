@@ -1,6 +1,7 @@
 use std::{
     collections::VecDeque,
     fmt::Debug,
+    future::poll_fn,
     net::{IpAddr, SocketAddr},
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
@@ -14,7 +15,7 @@ use flume::{Receiver, Sender};
 use futures_util::{
     FutureExt, StreamExt,
     future::{self, Fuse, FusedFuture, LocalBoxFuture},
-    select, stream,
+    stream,
 };
 #[cfg(rustls)]
 use quinn_proto::crypto::rustls::HandshakeData;
@@ -200,32 +201,46 @@ impl ConnectionInner {
         let mut transmit_fut = pin!(Fuse::terminated());
 
         loop {
-            let mut state = select! {
-                _ = poller.select_next_some() => self.state(),
-                _ = timer => {
-                    timer.reset(None);
-                    let mut state = self.state();
-                    state.conn.handle_timeout(Instant::now());
-                    state
+            // Poll every source in a fixed order and handle all of those that
+            // are ready, rather than picking one ready source at random. The
+            // outcome then depends only on which sources are ready, so a
+            // deterministic runtime can reproduce it, and a busy source cannot
+            // starve the others.
+            let (sent, events, timed_out) = poll_fn(|cx| {
+                let woken = matches!(poller.poll_next_unpin(cx), Poll::Ready(Some(())));
+                let sent = transmit_fut.as_mut().poll(cx);
+                let events = match event_stream.poll_next_unpin(cx) {
+                    Poll::Ready(Some(events)) => Some(events),
+                    _ => None,
+                };
+                let timed_out = timer.poll_unpin(cx).is_ready();
+                if woken || sent.is_ready() || events.is_some() || timed_out {
+                    Poll::Ready((sent, events, timed_out))
+                } else {
+                    Poll::Pending
                 }
-                events = event_stream.select_next_some() => {
-                    let mut state = self.state();
-                    for event in events {
-                        match event {
-                            ConnectionEvent::Close(error_code, reason) => state.close(error_code, reason),
-                            ConnectionEvent::Proto(event) => state.conn.handle_event(event),
-                        }
-                    }
-                    state
-                },
-                buf = transmit_fut => {
-                    // The following line is required to avoid "type annotations needed" error
-                    let mut buf: Vec<_> = buf;
-                    buf.clear();
-                    send_buf = Some(buf);
-                    self.state()
-                },
-            };
+            })
+            .await;
+
+            let mut state = self.state();
+            if let Poll::Ready(buf) = sent {
+                // The following line is required to avoid "type annotations needed" error
+                let mut buf: Vec<_> = buf;
+                buf.clear();
+                send_buf = Some(buf);
+            }
+            // Handle received packets before timeouts, so that a packet which
+            // arrived in time is not preceded by a spurious timeout.
+            for event in events.into_iter().flatten() {
+                match event {
+                    ConnectionEvent::Close(error_code, reason) => state.close(error_code, reason),
+                    ConnectionEvent::Proto(event) => state.conn.handle_event(event),
+                }
+            }
+            if timed_out {
+                timer.reset(None);
+                state.conn.handle_timeout(Instant::now());
+            }
 
             if let Some(mut buf) = send_buf.take() {
                 let mtu = state.conn.current_mtu() as usize;
