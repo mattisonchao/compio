@@ -758,7 +758,7 @@ impl Context {
 
     /// Report the placeholders the program dropped, in handle order.
     pub(crate) fn reap(&self) -> io::Result<()> {
-        let closed = self.fds.borrow_mut().reap()?;
+        let closed = self.fds.borrow_mut().reap();
         for h in closed {
             self.world.close(h);
         }
@@ -772,12 +772,28 @@ impl Context {
 
 struct FdEntry {
     handle: SimHandle,
-    // The write end of the placeholder pipe. It reports `EPOLLERR` once the
-    // program closes the read end.
+    // The pipe behind the placeholder (device and inode).
+    pipe: (libc::dev_t, libc::ino_t),
+    // The write end of the placeholder pipe. It keeps the pipe alive, so no
+    // other pipe can get the same inode number while the entry exists.
     _watch: OwnedFd,
 }
 
+/// The device and inode that `fd` names, or `None` if it is not open.
+fn pipe_of(fd: RawFd) -> Option<(libc::dev_t, libc::ino_t)> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` only writes `stat`, and fails on a number that is not
+    // open.
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: `fstat` succeeded, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    Some((stat.st_dev, stat.st_ino))
+}
+
 struct FdTable {
+    // Nothing is registered on it: it is the fd the driver offers for polling.
     epoll: OwnedFd,
     entries: HashMap<RawFd, FdEntry>,
     // Dropped handles found when their number came back, reported with the
@@ -806,54 +822,40 @@ impl FdTable {
             rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
         )?;
         let raw = fd.as_raw_fd();
+        let pipe = pipe_of(raw).ok_or_else(io::Error::last_os_error)?;
         // The program closed the old placeholder with this number, and we have
-        // not reaped it yet. Dropping its entry also drops its watch.
+        // not reaped it yet.
         if let Some(stale) = self.entries.remove(&raw) {
             self.stale.push(stale.handle);
         }
-        let mut event = libc::epoll_event {
-            events: 0,
-            u64: raw as u64,
-        };
-        crate::syscall!(libc::epoll_ctl(
-            self.epoll.as_raw_fd(),
-            libc::EPOLL_CTL_ADD,
-            watch.as_raw_fd(),
-            &mut event,
-        ))?;
         self.entries.insert(
             raw,
             FdEntry {
                 handle,
+                pipe,
                 _watch: watch,
             },
         );
         Ok(fd)
     }
 
-    fn reap(&mut self) -> io::Result<Vec<SimHandle>> {
-        const BATCH: usize = 64;
+    /// Take the handles whose placeholder the program closed, in handle order.
+    ///
+    /// A placeholder is closed once its number no longer names its pipe. This
+    /// looks only at the fd numbers, never at whether the pipe is still open
+    /// somewhere: a process forked on any thread holds a copy of every fd
+    /// until it execs, for a time no simulation controls.
+    fn reap(&mut self) -> Vec<SimHandle> {
         let mut closed = std::mem::take(&mut self.stale);
-        loop {
-            let mut events = [libc::epoll_event { events: 0, u64: 0 }; BATCH];
-            let n = crate::syscall!(libc::epoll_wait(
-                self.epoll.as_raw_fd(),
-                events.as_mut_ptr(),
-                BATCH as _,
-                0,
-            ))?;
-            for event in &events[..n] {
-                let raw = event.u64 as RawFd;
-                if let Some(entry) = self.entries.remove(&raw) {
-                    closed.push(entry.handle);
-                }
+        self.entries.retain(|&raw, entry| {
+            let open = pipe_of(raw) == Some(entry.pipe);
+            if !open {
+                closed.push(entry.handle);
             }
-            if n < BATCH {
-                break;
-            }
-        }
+            open
+        });
         closed.sort_unstable();
-        Ok(closed)
+        closed
     }
 }
 
