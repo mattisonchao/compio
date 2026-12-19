@@ -83,7 +83,7 @@ impl ConnectionState {
     }
 
     fn close(&mut self, error_code: VarInt, reason: Bytes) {
-        self.conn.close(Instant::now(), error_code, reason);
+        self.conn.close(crate::now(), error_code, reason);
         self.terminate(ConnectionError::LocallyClosed);
         self.wake();
     }
@@ -239,13 +239,13 @@ impl ConnectionInner {
             }
             if timed_out {
                 timer.reset(None);
-                state.conn.handle_timeout(Instant::now());
+                state.conn.handle_timeout(crate::now());
             }
 
             if let Some(mut buf) = send_buf.take() {
                 let mtu = state.conn.current_mtu() as usize;
                 if let Some(transmit) = state.conn.poll_transmit(
-                    Instant::now(),
+                    crate::now(),
                     // larger GSO batches than the max UDP payload over IPv4
                     // fail with `EMSGSIZE`
                     self.socket.max_gso_segments().min(65507 / mtu).max(1),
