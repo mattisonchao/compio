@@ -1,10 +1,8 @@
-use std::task::ready;
-
 use crate::{
     OpCode,
     sim::{first, first_mut, unsupported},
     sys::{
-        driver::{SimCx, handle, io_slices, uninit_slice, uninit_slices},
+        driver::{SimCx, handle, io_slices, read_buf, read_bufs},
         op::*,
     },
 };
@@ -14,10 +12,8 @@ impl<T: IoBufMut, S: AsFd> OpCode for ReadAt<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.fd)?;
-        let buf = uninit_slice(&mut self.buffer);
-        let cap = buf.len();
-        let n = ready!(cx.call(|w, c| w.read_at(c, h, self.offset, buf)))?;
-        Poll::Ready(Ok(n.min(cap)))
+        let offset = self.offset;
+        read_buf(&mut self.buffer, |buf| cx.call(|w, c| w.read_at(c, h, offset, buf)))
     }
 }
 
@@ -26,10 +22,10 @@ impl<T: IoVectoredBufMut, S: AsFd> OpCode for ReadVectoredAt<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.fd)?;
-        let mut bufs = uninit_slices(&mut self.buffer);
-        let cap = bufs.iter().map(|b| b.len()).sum::<usize>();
-        let n = ready!(cx.call(|w, c| w.read_vectored_at(c, h, self.offset, &mut bufs)))?;
-        Poll::Ready(Ok(n.min(cap)))
+        let offset = self.offset;
+        read_bufs(&mut self.buffer, |bufs| {
+            cx.call(|w, c| w.read_vectored_at(c, h, offset, bufs))
+        })
     }
 }
 
@@ -57,10 +53,7 @@ impl<T: IoBufMut, S: AsFd> OpCode for Read<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.fd)?;
-        let buf = uninit_slice(&mut self.buffer);
-        let cap = buf.len();
-        let n = ready!(cx.call(|w, c| w.read(c, h, buf)))?;
-        Poll::Ready(Ok(n.min(cap)))
+        read_buf(&mut self.buffer, |buf| cx.call(|w, c| w.read(c, h, buf)))
     }
 }
 
@@ -69,11 +62,9 @@ impl<T: IoVectoredBufMut, S: AsFd> OpCode for ReadVectored<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.fd)?;
-        let mut bufs = uninit_slices(&mut self.buffer);
-        let buf = first_mut(&mut bufs);
-        let cap = buf.len();
-        let n = ready!(cx.call(|w, c| w.read(c, h, buf)))?;
-        Poll::Ready(Ok(n.min(cap)))
+        read_bufs(&mut self.buffer, |bufs| {
+            cx.call(|w, c| w.read(c, h, first_mut(bufs)))
+        })
     }
 }
 

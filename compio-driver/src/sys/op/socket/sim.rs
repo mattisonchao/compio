@@ -3,7 +3,10 @@ use std::task::ready;
 use crate::{
     OpCode,
     sys::{
-        driver::{SimCx, handle, io_slices, store_addr, uninit_slice, uninit_slices},
+        driver::{
+            SimCx, handle, io_slices, read_buf, read_bufs, read_into, store_addr, uninit_of,
+            uninit_of_vec,
+        },
         op::*,
     },
 };
@@ -92,10 +95,8 @@ impl<T: IoBufMut, S: AsFd> OpCode for Recv<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.fd)?;
-        let buf = uninit_slice(&mut self.buffer);
-        let cap = buf.len();
-        let n = ready!(cx.call(|w, c| w.recv(c, h, buf, self.flags)))?;
-        Poll::Ready(Ok(n.min(cap)))
+        let flags = self.flags;
+        read_buf(&mut self.buffer, |buf| cx.call(|w, c| w.recv(c, h, buf, flags)))
     }
 }
 
@@ -104,10 +105,10 @@ impl<T: IoVectoredBufMut, S: AsFd> OpCode for RecvVectored<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.fd)?;
-        let mut bufs = uninit_slices(&mut self.buffer);
-        let cap = bufs.iter().map(|b| b.len()).sum::<usize>();
-        let n = ready!(cx.call(|w, c| w.recv_vectored(c, h, &mut bufs, self.flags)))?;
-        Poll::Ready(Ok(n.min(cap)))
+        let flags = self.flags;
+        read_bufs(&mut self.buffer, |bufs| {
+            cx.call(|w, c| w.recv_vectored(c, h, bufs, flags))
+        })
     }
 }
 
@@ -135,10 +136,15 @@ impl<T: IoBufMut, S: AsFd> OpCode for RecvFrom<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.header.fd)?;
-        let buf = uninit_slice(&mut self.buffer);
-        let cap = buf.len();
+        let dst = uninit_of(&mut self.buffer);
+        let cap = dst.len();
         let flags = self.header.flags;
-        let (n, addr) = ready!(cx.call(|w, c| w.recv_from(c, h, buf, flags)))?;
+        let (n, addr) = ready!(read_into(
+            vec![dst],
+            None,
+            |b, _| cx.call(|w, c| w.recv_from(c, h, &mut *b[0], flags)),
+            |(n, _)| (*n, 0),
+        ))?;
         store_addr(&mut self.header.addr, &mut self.header.addr_len, addr);
         Poll::Ready(Ok(n.min(cap)))
     }
@@ -149,10 +155,15 @@ impl<T: IoVectoredBufMut, S: AsFd> OpCode for RecvFromVectored<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.header.fd)?;
-        let mut bufs = uninit_slices(&mut self.buffer);
-        let cap = bufs.iter().map(|b| b.len()).sum::<usize>();
+        let dst = uninit_of_vec(&mut self.buffer);
+        let cap = dst.iter().map(|d| d.len()).sum::<usize>();
         let flags = self.header.flags;
-        let (n, addr) = ready!(cx.call(|w, c| w.recv_from_vectored(c, h, &mut bufs, flags)))?;
+        let (n, addr) = ready!(read_into(
+            dst,
+            None,
+            |b, _| cx.call(|w, c| w.recv_from_vectored(c, h, b, flags)),
+            |(n, _)| (*n, 0),
+        ))?;
         store_addr(&mut self.header.addr, &mut self.header.addr_len, addr);
         Poll::Ready(Ok(n.min(cap)))
     }
@@ -184,12 +195,17 @@ impl<T: IoVectoredBufMut, C: IoBufMut, S: AsFd> OpCode for RecvMsg<T, C, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.header.fd)?;
-        let mut bufs = uninit_slices(&mut self.buffer);
-        let cap = bufs.iter().map(|b| b.len()).sum::<usize>();
-        let control = uninit_slice(&mut self.control);
+        let dst = uninit_of_vec(&mut self.buffer);
+        let cap = dst.iter().map(|d| d.len()).sum::<usize>();
+        let control = uninit_of(&mut self.control);
         let control_cap = control.len();
         let flags = self.header.flags;
-        let meta = ready!(cx.call(|w, c| w.recv_msg(c, h, &mut bufs, control, flags)))?;
+        let meta = ready!(read_into(
+            dst,
+            Some(control),
+            |b, ctl| cx.call(|w, c| w.recv_msg(c, h, b, ctl, flags)),
+            |m| (m.len, m.control_len),
+        ))?;
         store_addr(&mut self.header.addr, &mut self.header.addr_len, meta.addr);
         self.control_len = meta.control_len.min(control_cap);
         self.return_flags = meta.flags;
