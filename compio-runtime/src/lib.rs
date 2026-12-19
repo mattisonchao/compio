@@ -535,6 +535,7 @@ impl RuntimeBuilder {
             sync_queue_size: *sync_queue_size,
             local_queue_size: *local_queue_size,
             waker: Some(driver.waker()),
+            scheduler: None,
         });
         Ok(Runtime {
             executor: Rc::new(executor),

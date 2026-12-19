@@ -3,7 +3,9 @@ use std::{fmt::Debug, ptr::NonNull};
 use compio_send_wrapper::SendWrapper;
 use slotmap::new_key_type;
 
-use crate::{Shared, TaskTag, console::SpawnMeta, task::Task, util::assert_not_impl};
+use crate::{
+    Runnable, Scheduler, Shared, TaskTag, console::SpawnMeta, task::Task, util::assert_not_impl,
+};
 
 new_key_type! { pub struct TaskId; }
 
@@ -12,7 +14,8 @@ use slotmap::SlotMap;
 
 use crate::UnsafeCell;
 
-/// A single-threaded dual queue (hot and cold) for scheduling tasks.
+/// A single-threaded dual queue (hot and cold) for scheduling tasks. With a
+/// [`Scheduler`], runnable tasks are handed to it instead of the hot queue.
 pub struct TaskQueue {
     inner: UnsafeCell<Inner>,
 }
@@ -28,19 +31,24 @@ impl Debug for TaskQueue {
                     .field("map", &inner.map)
                     .field("hot", &inner.hot)
                     .field("cold", &inner.cold)
+                    .field("scheduler", &inner.scheduler.is_some())
+                    .field("queued", &inner.queued)
                     .finish()
             })
         }
     }
 }
 
-#[derive(Debug)]
 struct Inner {
     map: SlotMap<TaskId, Item>,
     hot: List,
     cold: List,
     /// Tasks marked by [`TaskQueue::doom_tagged`] and not yet dropped.
     doomed: Vec<TaskId>,
+    /// Decides the order of runnable tasks instead of the hot queue.
+    scheduler: Option<Box<dyn Scheduler>>,
+    /// Number of runnable tasks handed to the scheduler and not yet popped.
+    queued: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -71,9 +79,9 @@ const HOT: QueueMarker = true;
 const COLD: QueueMarker = false;
 
 impl TaskQueue {
-    pub fn new(size: usize) -> Self {
+    pub fn new(size: usize, scheduler: Option<Box<dyn Scheduler>>) -> Self {
         Self {
-            inner: UnsafeCell::new(Inner::new(size)),
+            inner: UnsafeCell::new(Inner::new(size, scheduler)),
         }
     }
 
@@ -99,21 +107,35 @@ impl TaskQueue {
                 inner.cold.head = None;
                 inner.cold.tail = None;
                 inner.doomed.clear();
+                inner.queued = 0;
 
-                for task in inner.map.drain().filter_map(|(_, i)| i.task) {
+                let Inner { map, scheduler, .. } = inner;
+                for (key, item) in map.drain() {
+                    if let Some(scheduler) = scheduler {
+                        scheduler.remove(key.into());
+                    }
+                    let Some(task) = item.task else { continue };
                     trace!(?task, "Dropping task");
 
                     task.drop();
                     task.wait_for_scheduling();
                 }
 
-                debug_assert!(inner.map.is_empty());
+                debug_assert!(map.is_empty());
             })
         }
     }
 
     pub fn has_hot(&self) -> bool {
-        self.hot_head().is_some()
+        unsafe {
+            self.with_inner(|inner| {
+                if inner.scheduler.is_some() {
+                    inner.queued != 0
+                } else {
+                    inner.hot.head.is_some()
+                }
+            })
+        }
     }
 
     /// Number of tasks in the queue, hot and cold.
@@ -182,7 +204,7 @@ impl TaskQueue {
                     inner.link_tail::<COLD>(key);
                     inner.doomed.push(key);
                 } else {
-                    inner.link_tail::<HOT>(key);
+                    inner.ready(key);
                 }
                 ret.take().expect("Task was not initialized")
             })
@@ -191,6 +213,16 @@ impl TaskQueue {
 
     pub fn make_hot(&self, key: TaskId) {
         unsafe { self.with_inner(|inner| inner.make_hot(key)) }
+    }
+
+    /// Whether a [`Scheduler`] orders the runnable tasks.
+    pub fn has_scheduler(&self) -> bool {
+        unsafe { self.with_inner(|inner| inner.scheduler.is_some()) }
+    }
+
+    /// The next task the scheduler picks, taken out for polling with its tag.
+    pub fn pop_scheduled(&self) -> Option<(TaskId, Task, TaskTag)> {
+        unsafe { self.with_inner(|inner| inner.pop_scheduled()) }
     }
 
     pub fn make_cold(&self, key: TaskId) {
@@ -284,21 +316,81 @@ impl TaskQueue {
 }
 
 impl Inner {
-    fn new(size: usize) -> Self {
+    fn new(size: usize, scheduler: Option<Box<dyn Scheduler>>) -> Self {
         Self {
             map: SlotMap::with_capacity_and_key(size),
             hot: List::default(),
             cold: List::default(),
             doomed: Vec::new(),
+            scheduler,
+            queued: 0,
         }
     }
 
-    /// Unlink a task from whichever queue it is on.
-    fn detach(&mut self, key: TaskId) {
-        if self.map[key].is_hot {
-            self.unlink::<HOT>(key);
+    /// Make a task runnable: link it to the hot queue, or hand it to the
+    /// scheduler.
+    fn ready(&mut self, key: TaskId) {
+        if self.scheduler.is_some() {
+            self.schedule(key);
         } else {
+            self.link_tail::<HOT>(key);
+        }
+    }
+
+    #[cold]
+    fn schedule(&mut self, key: TaskId) {
+        let item = &mut self.map[key];
+        item.is_hot = true;
+        item.prev = None;
+        item.next = None;
+        let tag = item.tag;
+        if let Some(scheduler) = &mut self.scheduler {
+            self.queued += 1;
+            scheduler.schedule(Runnable {
+                key: key.into(),
+                tag,
+            });
+        }
+    }
+
+    /// Ask the scheduler for the next runnable task, skipping tasks that have
+    /// left the queue since they were scheduled, and move it to the cold
+    /// queue.
+    #[cold]
+    fn pop_scheduled(&mut self) -> Option<(TaskId, Task, TaskTag)> {
+        while self.queued != 0 {
+            let Some(key) = self.scheduler.as_mut()?.next() else {
+                debug_assert!(false, "Scheduler::next returned None with tasks queued");
+                return None;
+            };
+            let key = TaskId::from(key);
+            let Some(item) = self.map.get_mut(key) else {
+                continue;
+            };
+            if !item.is_hot {
+                continue;
+            }
+            item.is_hot = false;
+            self.queued -= 1;
+            self.link_tail::<COLD>(key);
+            let item = &mut self.map[key];
+            let task = item.task.take().expect("Task has already been taken");
+            return Some((key, task, item.tag));
+        }
+        None
+    }
+
+    /// Take a task that is about to leave the map off its queue.
+    fn detach(&mut self, key: TaskId) {
+        if !self.map[key].is_hot {
             self.unlink::<COLD>(key);
+        } else if self.scheduler.is_some() {
+            self.queued -= 1;
+        } else {
+            self.unlink::<HOT>(key);
+        }
+        if let Some(scheduler) = &mut self.scheduler {
+            scheduler.remove(key.into());
         }
     }
 
@@ -362,7 +454,7 @@ impl Inner {
         }
 
         self.unlink::<COLD>(key);
-        self.link_tail::<HOT>(key);
+        self.ready(key);
     }
 
     fn make_cold(&mut self, key: TaskId) {
