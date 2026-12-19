@@ -253,6 +253,21 @@ impl std::os::unix::prelude::MetadataExt for Metadata {
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FileType(sys::FileType);
 
+#[cfg(unix)]
+impl FileType {
+    #[cfg_attr(sim, allow(dead_code))]
+    pub(crate) fn from_std(ty: std::fs::FileType) -> Self {
+        Self(sys::FileType::from_std(ty))
+    }
+
+    #[cfg_attr(not(sim), allow(dead_code))]
+    pub(crate) fn from_mode(mode: u32) -> Self {
+        Self(sys::FileType(rustix::fs::FileType::from_raw_mode(
+            mode as _,
+        )))
+    }
+}
+
 impl FileType {
     /// Tests whether this file type represents a directory.
     pub fn is_dir(&self) -> bool {
