@@ -111,3 +111,14 @@ impl OpCode for Pipe {
         Poll::Ready(Err(unsupported()))
     }
 }
+
+impl<F, T> OpCode for crate::sim::WorldCall<F, T>
+where
+    F: FnMut(&dyn crate::sim::SimWorld, &mut crate::sim::OpCx<'_>) -> Poll<io::Result<T>>,
+{
+    type Control = ();
+
+    fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+        cx.call(|w, c| self.call(w, c))
+    }
+}
