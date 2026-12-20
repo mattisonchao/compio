@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-fs"
-version = "0.12.1-dst.1"
+version = "0.12.1-dst.2"
 description = "Interim fork of compio-fs with simulation hooks, pending upstream; not for general use. Filesystem IO for compio"
 categories = ["asynchronous", "filesystem"]
 keywords = ["async", "fs"]
