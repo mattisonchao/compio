@@ -765,13 +765,16 @@ impl Context {
         }
     }
 
+    /// The handle behind placeholder `fd`.
+    ///
+    /// Fails with `EBADF` for an fd the simulation did not create, and also
+    /// while the fd table is being changed: a libc `close` hook may call this
+    /// for an fd the driver itself closes then, and none of those is a
+    /// placeholder.
     pub(crate) fn handle(&self, fd: RawFd) -> io::Result<SimHandle> {
-        self.fds
-            .borrow()
-            .entries
-            .get(&fd)
-            .map(|e| e.handle)
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))
+        let ebadf = || io::Error::from_raw_os_error(libc::EBADF);
+        let fds = self.fds.try_borrow().map_err(|_| ebadf())?;
+        fds.entries.get(&fd).map(|e| e.handle).ok_or_else(ebadf)
     }
 
     pub(crate) fn dir(&self, fd: RawFd) -> io::Result<Option<SimHandle>> {
@@ -784,8 +787,11 @@ impl Context {
 
     /// Create a placeholder fd for `handle`.
     pub(crate) fn new_fd(&self, handle: SimHandle) -> io::Result<OwnedFd> {
-        let res = self.fds.borrow_mut().insert(handle);
-        res.inspect_err(|_| self.world.close(handle))
+        // The pipe is made, and dropped on failure, before the table is
+        // borrowed: closing an fd may call back into the driver.
+        let (fd, entry) = FdEntry::new(handle).inspect_err(|_| self.world.close(handle))?;
+        self.fds.borrow_mut().insert(fd.as_raw_fd(), entry);
+        Ok(fd)
     }
 
     /// Close a placeholder fd explicitly.
@@ -799,10 +805,14 @@ impl Context {
 
     /// Report the placeholders the program dropped, in handle order.
     pub(crate) fn reap(&self) -> io::Result<()> {
+        // The entries are dropped, closing their pipes' write ends, only
+        // after the table is released: closing an fd may call back into the
+        // driver.
         let closed = self.fds.borrow_mut().reap();
-        for h in closed {
-            self.world.close(h);
+        for entry in &closed {
+            self.world.close(entry.handle);
         }
+        drop(closed);
         Ok(())
     }
 
@@ -818,6 +828,25 @@ struct FdEntry {
     // The write end of the placeholder pipe. It keeps the pipe alive, so no
     // other pipe can get the same inode number while the entry exists.
     _watch: OwnedFd,
+}
+
+impl FdEntry {
+    /// Create a placeholder pipe for `handle`: the read end for the program,
+    /// and the entry that records it.
+    fn new(handle: SimHandle) -> io::Result<(OwnedFd, Self)> {
+        // The program gets the read end. It is non-blocking, so a stray real
+        // `read` fails instead of hanging.
+        let (fd, watch) = rustix::pipe::pipe_with(
+            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
+        )?;
+        let pipe = pipe_of(fd.as_raw_fd()).ok_or_else(io::Error::last_os_error)?;
+        let entry = Self {
+            handle,
+            pipe,
+            _watch: watch,
+        };
+        Ok((fd, entry))
+    }
 }
 
 /// The device and inode that `fd` names, or `None` if it is not open.
@@ -837,10 +866,11 @@ struct FdTable {
     // Nothing is registered on it: it is the fd the driver offers for polling.
     epoll: OwnedFd,
     entries: HashMap<RawFd, FdEntry>,
-    // Dropped handles found when their number came back, reported with the
-    // next reap so that kernel fd numbering cannot change when the world
-    // learns about a close.
-    stale: Vec<SimHandle>,
+    // Dropped placeholders found when their number came back, reported with
+    // the next reap so that kernel fd numbering cannot change when the world
+    // learns about a close. Their pipes are closed then too, outside any
+    // borrow of the table.
+    stale: Vec<FdEntry>,
 }
 
 impl FdTable {
@@ -855,47 +885,36 @@ impl FdTable {
         })
     }
 
-    /// Create a placeholder for `handle`.
-    fn insert(&mut self, handle: SimHandle) -> io::Result<OwnedFd> {
-        // The program gets the read end. It is non-blocking, so a stray real
-        // `read` fails instead of hanging.
-        let (fd, watch) = rustix::pipe::pipe_with(
-            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
-        )?;
-        let raw = fd.as_raw_fd();
-        let pipe = pipe_of(raw).ok_or_else(io::Error::last_os_error)?;
+    /// Record placeholder `raw`, made by [`FdEntry::new`].
+    fn insert(&mut self, raw: RawFd, entry: FdEntry) {
         // The program closed the old placeholder with this number, and we have
-        // not reaped it yet.
-        if let Some(stale) = self.entries.remove(&raw) {
-            self.stale.push(stale.handle);
+        // not reaped it yet. It is kept for the reap, not dropped here.
+        if let Some(stale) = self.entries.insert(raw, entry) {
+            self.stale.push(stale);
         }
-        self.entries.insert(
-            raw,
-            FdEntry {
-                handle,
-                pipe,
-                _watch: watch,
-            },
-        );
-        Ok(fd)
     }
 
-    /// Take the handles whose placeholder the program closed, in handle order.
+    /// Take the entries whose placeholder the program closed, in handle
+    /// order. The caller drops them once it no longer borrows the table.
     ///
     /// A placeholder is closed once its number no longer names its pipe. This
     /// looks only at the fd numbers, never at whether the pipe is still open
     /// somewhere: a process forked on any thread holds a copy of every fd
     /// until it execs, for a time no simulation controls.
-    fn reap(&mut self) -> Vec<SimHandle> {
+    fn reap(&mut self) -> Vec<FdEntry> {
         let mut closed = std::mem::take(&mut self.stale);
-        self.entries.retain(|&raw, entry| {
-            let open = pipe_of(raw) == Some(entry.pipe);
-            if !open {
-                closed.push(entry.handle);
+        let gone: Vec<RawFd> = self
+            .entries
+            .iter()
+            .filter(|&(&raw, entry)| pipe_of(raw) != Some(entry.pipe))
+            .map(|(&raw, _)| raw)
+            .collect();
+        for raw in gone {
+            if let Some(entry) = self.entries.remove(&raw) {
+                closed.push(entry);
             }
-            open
-        });
-        closed.sort_unstable();
+        }
+        closed.sort_unstable_by_key(|entry| entry.handle);
         closed
     }
 }
