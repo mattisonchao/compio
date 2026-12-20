@@ -1,6 +1,8 @@
 [package]
 name = "compio-log"
 version = "0.2.1"
+# Not published from this branch: the build uses the upstream release.
+publish = false
 description = "Log of compio"
 categories = ["asynchronous"]
 readme = "README.md"
