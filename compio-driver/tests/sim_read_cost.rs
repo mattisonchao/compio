@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use compio_buf::{BufResult, IntoInner, IoBufExt};
+use compio_buf::{BufResult, IntoInner, IoBuf};
 use compio_driver::{
     OpCode, Proactor, PushEntry, SharedFd,
     op::{CreateSocket, Recv, RecvFlags},
