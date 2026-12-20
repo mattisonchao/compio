@@ -13,7 +13,7 @@ use std::{
 };
 
 use compio_driver::{
-    op::{FileAttr, Mode, OFlags},
+    op::{Mode, OFlags, Stat},
     sim::{self, OpCx, SimHandle, SimWorld},
 };
 use compio_fs::{File, Permissions};
@@ -44,12 +44,12 @@ impl SimWorld for World {
         Poll::Ready(Ok(SimHandle::new(7)))
     }
 
-    fn stat(&self, _: &mut OpCx<'_>, _: SimHandle) -> Poll<io::Result<FileAttr>> {
+    fn stat(&self, _: &mut OpCx<'_>, _: SimHandle) -> Poll<io::Result<Stat>> {
         // SAFETY: `stat` is plain data; all zeroes is a valid value.
-        let mut stat: compio_driver::op::Stat = unsafe { std::mem::zeroed() };
+        let mut stat: Stat = unsafe { std::mem::zeroed() };
         stat.st_mode = libc::S_IFREG | 0o640;
         stat.st_size = 3;
-        Poll::Ready(Ok(FileAttr::from_stat(stat)))
+        Poll::Ready(Ok(stat))
     }
 
     fn set_permissions(&self, dir: Option<SimHandle>, path: &CStr, mode: u32) -> io::Result<()> {
