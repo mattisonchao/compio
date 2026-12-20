@@ -1,13 +1,17 @@
 [package]
-name = "compio-executor"
-version = "0.1.4"
-description = "Executor for compio"
+name = "compio-dst-executor"
+version = "0.1.4-dst.1"
+description = "Interim fork of compio-executor with simulation hooks, pending upstream; not for general use. Executor for compio"
 categories = ["asynchronous"]
 keywords = ["async", "executor"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_executor"
 
 [package.metadata.docs.rs]
 all-features = true

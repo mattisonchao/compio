@@ -1,23 +1,23 @@
-<div align="center">
-    <a href='https://compio.rs'>
-        <img height="150" src="https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-with-text.svg">
-    </a>
-</div>
+# compio-dst-executor
 
----
+**An interim fork of [`compio-executor`](https://crates.io/crates/compio-executor) 0.1.4. It is not for general use.**
 
-# compio-executor
+This crate is [compio](https://github.com/compio-rs/compio)'s `compio-executor` 0.1.4, with the hooks that deterministic simulation testing needs. It exists so that
+[compio-sim](https://github.com/mattisonchao/compio-sim) and the projects that test with it can
+depend on crates.io instead of git, while the hooks are proposed upstream in
+[compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217). It will stop being
+published once they are released in compio.
 
-[![MIT licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/compio-rs/compio/blob/master/LICENSE)
-[![crates.io](https://img.shields.io/crates/v/compio-executor)](https://crates.io/crates/compio-executor)
-[![docs.rs](https://img.shields.io/badge/docs.rs-compio--runtime-latest)](https://docs.rs/compio-executor)
-[![Check](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml)
-[![Test](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml)
+Use `compio-executor` from crates.io instead. This crate is only meant to be pulled in by a simulation build
+(`--cfg compio_sim`) of code tested with compio-sim.
 
-Low-level executor for compio.
+The library keeps its upstream name, `compio_executor`, so code written against `compio-executor` builds against this
+crate unchanged. Do not depend on both `compio-executor` and `compio-dst-executor` from one crate.
 
-This crate provides the async executor that coordinates task execution without any IO. It assumes thread-per-core (singlethreaded) with compromises to support multithreaded wakers.
+Source: the fork [mattisonchao/compio](https://github.com/mattisonchao/compio), branch
+[`base-v0.19.2`](https://github.com/mattisonchao/compio/tree/base-v0.19.2): compio 0.19.2 with the
+changes for simulation testing.
 
-## Usage
+## License
 
-You should use `compio-runtime` or `compio::runtime` instead of using this crate directly if you want I/O support (io-uring, IOCP etc) from compio.
+MIT, as compio. See [LICENSE](LICENSE): Copyright (c) 2023 Berrysoft.

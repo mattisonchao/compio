@@ -32,14 +32,39 @@ pub fn test(args: TokenStream, item: TokenStream) -> TokenStream {
         .into()
 }
 
+/// The caller's dependency on one of `packages`, given as (package, library)
+/// pairs: the upstream crate, then its interim `compio-dst` fork, whose library
+/// keeps the upstream name. A dependency that is not renamed is reported under
+/// its package name, so a fork is mapped back to its library name.
+fn find_crate(packages: &[(&str, &str)]) -> Option<FoundCrate> {
+    packages.iter().find_map(|&(package, lib)| {
+        Some(match crate_name(package).ok()? {
+            FoundCrate::Name(name) if name == package.replace('-', "_") => {
+                FoundCrate::Name(lib.to_owned())
+            }
+            found => found,
+        })
+    })
+}
+
+const RUNTIME: &[(&str, &str)] = &[
+    ("compio-runtime", "compio_runtime"),
+    ("compio-dst-runtime", "compio_runtime"),
+];
+const DRIVER: &[(&str, &str)] = &[
+    ("compio-driver", "compio_driver"),
+    ("compio-dst-driver", "compio_driver"),
+];
+const UMBRELLA: &[(&str, &str)] = &[("compio", "compio"), ("compio-dst", "compio")];
+
 fn retrieve_runtime_mod() -> proc_macro2::TokenStream {
-    match crate_name("compio-runtime") {
+    match find_crate(RUNTIME).ok_or(()) {
         Ok(FoundCrate::Itself) => quote!(crate),
         Ok(FoundCrate::Name(name)) => {
             let ident = Ident::new(&name, Span::call_site());
             quote!(::#ident)
         }
-        Err(_) => match crate_name("compio") {
+        Err(_) => match find_crate(UMBRELLA).ok_or(()) {
             Ok(FoundCrate::Itself) => quote!(crate::runtime),
             Ok(FoundCrate::Name(name)) => {
                 let ident = Ident::new(&name, Span::call_site());
@@ -51,13 +76,13 @@ fn retrieve_runtime_mod() -> proc_macro2::TokenStream {
 }
 
 fn retrieve_driver_mod() -> proc_macro2::TokenStream {
-    match crate_name("compio-driver") {
+    match find_crate(DRIVER).ok_or(()) {
         Ok(FoundCrate::Itself) => quote!(crate),
         Ok(FoundCrate::Name(name)) => {
             let ident = Ident::new(&name, Span::call_site());
             quote!(::#ident)
         }
-        Err(_) => match crate_name("compio") {
+        Err(_) => match find_crate(UMBRELLA).ok_or(()) {
             Ok(FoundCrate::Itself) => quote!(crate::driver),
             Ok(FoundCrate::Name(name)) => {
                 let ident = Ident::new(&name, Span::call_site());

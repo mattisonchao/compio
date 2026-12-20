@@ -1,40 +1,23 @@
-<div align="center">
-    <a href='https://compio.rs'>
-        <img height="150" src="https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-with-text.svg">
-    </a>
-</div>
+# compio-dst-net
 
----
+**An interim fork of [`compio-net`](https://crates.io/crates/compio-net) 0.12.5. It is not for general use.**
 
-# compio-net
+This crate is [compio](https://github.com/compio-rs/compio)'s `compio-net` 0.12.5, with the hooks that deterministic simulation testing needs. It exists so that
+[compio-sim](https://github.com/mattisonchao/compio-sim) and the projects that test with it can
+depend on crates.io instead of git, while the hooks are proposed upstream in
+[compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217). It will stop being
+published once they are released in compio.
 
-[![MIT licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/compio-rs/compio/blob/master/LICENSE)
-[![crates.io](https://img.shields.io/crates/v/compio-net)](https://crates.io/crates/compio-net)
-[![docs.rs](https://img.shields.io/badge/docs.rs-compio--net-latest)](https://docs.rs/compio-net)
-[![Check](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml)
-[![Test](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml)
+Use `compio-net` from crates.io instead. This crate is only meant to be pulled in by a simulation build
+(`--cfg compio_sim`) of code tested with compio-sim.
 
-Networking IO for compio.
+The library keeps its upstream name, `compio_net`, so code written against `compio-net` builds against this
+crate unchanged. Do not depend on both `compio-net` and `compio-dst-net` from one crate.
 
-This crate provides async networking primitives built on compio's completion-based IO model. 
+Source: the fork [mattisonchao/compio](https://github.com/mattisonchao/compio), branch
+[`base-v0.19.2`](https://github.com/mattisonchao/compio/tree/base-v0.19.2): compio 0.19.2 with the
+changes for simulation testing.
 
-## Usage
+## License
 
-Use `compio` directly with `net` feature enabled:
-
-```bash
-cargo add compio --features net
-```
-
-Example:
-
-```rust
-use compio::net::TcpListener;
-use compio::io::{AsyncReadExt, AsyncWriteExt};
-
-let listener = TcpListener::bind("127.0.0.1:8080").await?;
-loop {
-    let (stream, addr) = listener.accept().await?;
-    // Handle connection
-}
-```
+MIT, as compio. See [LICENSE](LICENSE): Copyright (c) 2023 Berrysoft.

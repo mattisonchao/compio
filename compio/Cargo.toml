@@ -1,13 +1,17 @@
 [package]
-name = "compio"
-version = "0.19.2"
-description = "Completion based async runtime"
+name = "compio-dst"
+version = "0.19.2-dst.1"
+description = "Interim fork of compio with simulation hooks, pending upstream; not for general use. Completion based async runtime"
 categories = ["asynchronous", "filesystem", "network-programming"]
 keywords = ["async", "fs", "iocp", "io-uring", "net"]
-readme = "../README.md"
+readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -29,14 +33,10 @@ compio-fs = { workspace = true, optional = true }
 compio-io = { workspace = true, optional = true }
 compio-net = { workspace = true, optional = true }
 compio-signal = { workspace = true, optional = true }
-compio-dispatcher = { workspace = true, optional = true }
 compio-log = { workspace = true }
 compio-tls = { workspace = true, optional = true }
-compio-process = { workspace = true, optional = true }
 compio-quic = { workspace = true, optional = true }
 compio-ws = { workspace = true, optional = true }
-compio-compat = { workspace = true, optional = true }
-compio-actor = { workspace = true, optional = true }
 
 # Shared dev dependencies for all platforms
 [dev-dependencies]
@@ -76,7 +76,6 @@ default = ["runtime", "io-uring"]
 io-uring = ["compio-driver/io-uring"]
 polling = ["compio-driver/polling"]
 
-actor = ["dep:compio-actor"]
 io = ["dep:compio-io"]
 io-compat = ["io", "compio-io/compat", "compio-quic?/io-compat"]
 io-ancillary = ["io", "compio-io/ancillary"]
@@ -89,7 +88,6 @@ async-fd = ["runtime", "compio-runtime/async-fd"]
 macros = ["dep:compio-macros", "runtime"]
 signal = ["dep:compio-signal", "runtime"]
 time = ["compio-runtime/time", "runtime"]
-dispatcher = ["dep:compio-dispatcher", "runtime"]
 tls = ["dep:compio-tls"]
 native-tls = ["tls", "compio-tls/native-tls", "compio-ws?/native-tls"]
 rustls = ["tls", "compio-tls/rustls", "compio-ws?/rustls"]
@@ -108,7 +106,6 @@ webpki-roots = [
     "compio-quic?/webpki-roots",
     "compio-ws?/webpki-roots",
 ]
-process = ["dep:compio-process"]
 quic = ["dep:compio-quic"]
 h3 = ["quic", "compio-quic/h3"]
 ws = ["dep:compio-ws"]
@@ -116,7 +113,6 @@ ws-connect = ["ws", "compio-ws/connect"]
 
 # A full set of features, without implementation-specific ones.
 all = [
-    "actor",
     "io",
     "io-ancillary",
     "io-compat",
@@ -129,13 +125,11 @@ all = [
     "time",
     "macros",
     "signal",
-    "dispatcher",
     "native-tls",
     "rustls",
     "rustls-platform-verifier",
     "rustls-native-certs",
     "webpki-roots",
-    "process",
     "quic",
     "h3",
     "ws",
@@ -182,28 +176,20 @@ native-tls-vendored = [
     "compio-ws?/native-tls-vendored",
 ]
 
-# Runtime compatibility layers
-compat = ["dep:compio-compat"]
-compat-tokio = ["compat", "compio-compat/tokio"]
-compat-futures = ["compat", "compio-compat/futures"]
-compat-all = ["compat-tokio", "compat-futures"]
-
 # Logging
 enable_log = ["compio-log/enable_log"]
 
 # Instrumentation for `tokio-console`. See `compio::runtime::console`.
 console = [
     "compio-runtime/console",
-    "compio-dispatcher?/console",
     "compio-quic?/console",
-    "compio-compat?/console",
     "runtime",
 ]
 
 # Nightly features
 allocator_api = ["compio-buf/allocator_api", "compio-io?/allocator_api"]
 current_thread_id = ["compio-runtime?/current_thread_id"]
-linux_pidfd = ["compio-process?/linux_pidfd"]
+linux_pidfd = []
 once_cell_try = [
     "compio-driver/once_cell_try",
     "compio-net?/once_cell_try",
@@ -253,14 +239,6 @@ required-features = ["macros", "net"]
 [[example]]
 name = "tick"
 required-features = ["time", "signal", "macros"]
-
-[[example]]
-name = "dispatcher"
-required-features = ["macros", "dispatcher", "sync", "net"]
-
-[[example]]
-name = "console"
-required-features = ["console", "time", "net", "dispatcher", "sync"]
 
 [[bench]]
 name = "fs"

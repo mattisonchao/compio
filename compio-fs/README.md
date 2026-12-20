@@ -1,35 +1,23 @@
-<div align="center">
-    <a href='https://compio.rs'>
-        <img height="150" src="https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-with-text.svg">
-    </a>
-</div>
+# compio-dst-fs
 
----
+**An interim fork of [`compio-fs`](https://crates.io/crates/compio-fs) 0.12.1. It is not for general use.**
 
-# compio-fs
+This crate is [compio](https://github.com/compio-rs/compio)'s `compio-fs` 0.12.1, with the hooks that deterministic simulation testing needs. It exists so that
+[compio-sim](https://github.com/mattisonchao/compio-sim) and the projects that test with it can
+depend on crates.io instead of git, while the hooks are proposed upstream in
+[compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217). It will stop being
+published once they are released in compio.
 
-[![MIT licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/compio-rs/compio/blob/master/LICENSE)
-[![crates.io](https://img.shields.io/crates/v/compio-fs)](https://crates.io/crates/compio-fs)
-[![docs.rs](https://img.shields.io/badge/docs.rs-compio--fs-latest)](https://docs.rs/compio-fs)
-[![Check](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml)
-[![Test](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml)
+Use `compio-fs` from crates.io instead. This crate is only meant to be pulled in by a simulation build
+(`--cfg compio_sim`) of code tested with compio-sim.
 
-Filesystem IO for compio.
+The library keeps its upstream name, `compio_fs`, so code written against `compio-fs` builds against this
+crate unchanged. Do not depend on both `compio-fs` and `compio-dst-fs` from one crate.
 
-## Usage
+Source: the fork [mattisonchao/compio](https://github.com/mattisonchao/compio), branch
+[`base-v0.19.2`](https://github.com/mattisonchao/compio/tree/base-v0.19.2): compio 0.19.2 with the
+changes for simulation testing.
 
-Use `compio` directly with `fs` feature enabled:
+## License
 
-```bash
-cargo add compio --features fs
-```
-
-Example:
-
-```rust
-use compio::fs::File;
-use compio::io::AsyncReadAtExt;
-
-let file = File::open("example.txt").await?;
-let (n_read, buffer) = file.read_to_end_at(Vec::new(), 0).await?;
-```
+MIT, as compio. See [LICENSE](LICENSE): Copyright (c) 2023 Berrysoft.
