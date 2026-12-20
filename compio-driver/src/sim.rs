@@ -701,16 +701,40 @@ pub fn dir_of(fd: RawFd) -> io::Result<Option<SimHandle>> {
 pub fn connect_now(fd: RawFd, addr: &SockAddr) -> io::Result<()> {
     let ctx = current_or_err()?;
     let h = ctx.handle(fd)?;
-    let id = ctx.next_op_id();
-    let waker = Waker::noop();
-    let mut cx = OpCx::new(id, waker);
-    match ctx.world.connect(&mut cx, h, addr) {
-        Poll::Ready(res) => res,
-        Poll::Pending => {
-            ctx.world.cancel(id);
-            Err(io::ErrorKind::WouldBlock.into())
-        }
-    }
+    ctx.call_now(|w, cx| w.connect(cx, h, addr))
+}
+
+/// Create a socket without a driver op, as `socket(2)` does, and return its
+/// placeholder fd: the same kind of fd that the `CreateSocket` op gives, so
+/// it can be adopted with `from_std` and is closed by dropping it.
+///
+/// This lets code that builds a socket outside compio (with `socket2` or
+/// `std::net`) get a simulated one. It fails if no world is installed, and
+/// never creates a kernel socket. A world that cannot create the socket
+/// immediately gets the attempt cancelled, and the call fails with
+/// [`WouldBlock`](io::ErrorKind::WouldBlock).
+pub fn new_socket(domain: i32, ty: i32, protocol: i32) -> io::Result<OwnedFd> {
+    let ctx = current_or_err()?;
+    let h = ctx.call_now(|w, cx| w.socket(cx, domain, ty, protocol))?;
+    ctx.new_fd(h)
+}
+
+/// Bind a socket without waiting, as `bind(2)` does. A world that cannot
+/// bind immediately gets the attempt cancelled, and the call fails with
+/// [`WouldBlock`](io::ErrorKind::WouldBlock).
+pub fn bind_now(fd: RawFd, addr: &SockAddr) -> io::Result<()> {
+    let ctx = current_or_err()?;
+    let h = ctx.handle(fd)?;
+    ctx.call_now(|w, cx| w.bind(cx, h, addr))
+}
+
+/// Listen on a socket without waiting, as `listen(2)` does. A world that
+/// cannot listen immediately gets the attempt cancelled, and the call fails
+/// with [`WouldBlock`](io::ErrorKind::WouldBlock).
+pub fn listen_now(fd: RawFd, backlog: i32) -> io::Result<()> {
+    let ctx = current_or_err()?;
+    let h = ctx.handle(fd)?;
+    ctx.call_now(|w, cx| w.listen(cx, h, backlog))
 }
 
 impl Context {
@@ -722,6 +746,23 @@ impl Context {
         let id = self.next_op.get();
         self.next_op.set(id + 1);
         OpId(id)
+    }
+
+    /// Offer `f` to the world once, outside any driver op. If it is not
+    /// ready, the attempt is cancelled and the call fails with `WouldBlock`.
+    fn call_now<T>(
+        &self,
+        f: impl FnOnce(&dyn SimWorld, &mut OpCx<'_>) -> Poll<io::Result<T>>,
+    ) -> io::Result<T> {
+        let id = self.next_op_id();
+        let mut cx = OpCx::new(id, Waker::noop());
+        match f(&*self.world, &mut cx) {
+            Poll::Ready(res) => res,
+            Poll::Pending => {
+                self.world.cancel(id);
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        }
     }
 
     pub(crate) fn handle(&self, fd: RawFd) -> io::Result<SimHandle> {
