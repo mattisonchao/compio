@@ -1,13 +1,17 @@
 [package]
-name = "compio-ws"
-version = "0.4.0"
-description = "WebSocket library for the compio runtime"
+name = "compio-dst-ws"
+version = "0.4.0-dst.1"
+description = "Interim fork of compio-ws on the compio-dst crates (compio with simulation hooks), pending upstream; not for general use. WebSocket library for the compio runtime"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net", "websocket"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_ws"
 
 [package.metadata.docs.rs]
 all-features = true

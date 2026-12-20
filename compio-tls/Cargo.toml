@@ -1,13 +1,17 @@
 [package]
-name = "compio-tls"
-version = "0.10.0"
-description = "TLS adaptor with compio"
+name = "compio-dst-tls"
+version = "0.10.0-dst.1"
+description = "Interim fork of compio-tls on the compio-dst crates (compio with simulation hooks), pending upstream; not for general use. TLS adaptor with compio"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net", "tls"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_tls"
 
 [package.metadata.docs.rs]
 all-features = true

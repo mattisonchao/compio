@@ -1,13 +1,17 @@
 [package]
-name = "compio-net"
-version = "0.12.5"
-description = "Networking IO for compio"
+name = "compio-dst-net"
+version = "0.12.5-dst.1"
+description = "Interim fork of compio-net with simulation hooks, pending upstream; not for general use. Networking IO for compio"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_net"
 
 [package.metadata.docs.rs]
 all-features = true

@@ -1,13 +1,17 @@
 [package]
-name = "compio-driver"
-version = "0.12.6"
-description = "Low-level driver for compio"
+name = "compio-dst-driver"
+version = "0.12.6-dst.1"
+description = "Interim fork of compio-driver with simulation hooks, pending upstream; not for general use. Low-level driver for compio"
 categories = ["asynchronous"]
 keywords = ["async", "iocp", "io-uring"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_driver"
 
 [package.metadata.docs.rs]
 all-features = true
