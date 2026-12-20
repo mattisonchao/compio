@@ -60,6 +60,11 @@ mod raw {
 
     use socket2::SockAddr;
 
+    /// Items waiting for a reader, and the waker of a pending read.
+    type Queue<T> = (VecDeque<T>, Option<Waker>);
+    /// A payload and its source address.
+    type Datagram = (Vec<u8>, SockAddr);
+
     /// A loopback network: listeners with an accept queue, and datagram
     /// sockets with an inbox.
     #[derive(Default)]
@@ -67,8 +72,8 @@ mod raw {
         next: Cell<u64>,
         local: RefCell<HashMap<SimHandle, SockAddr>>,
         listening: RefCell<HashMap<SimHandle, i32>>,
-        accepts: RefCell<HashMap<SimHandle, (VecDeque<(SimHandle, SockAddr)>, Option<Waker>)>>,
-        inbox: RefCell<HashMap<SimHandle, (VecDeque<(Vec<u8>, SockAddr)>, Option<Waker>)>>,
+        accepts: RefCell<HashMap<SimHandle, Queue<(SimHandle, SockAddr)>>>,
+        inbox: RefCell<HashMap<SimHandle, Queue<Datagram>>>,
     }
 
     impl Net {
