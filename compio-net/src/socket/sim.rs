@@ -14,7 +14,7 @@ use std::{
 };
 
 use compio_driver::sim;
-use socket2::{SockAddr, Socket as Socket2, Type};
+use socket2::{SockAddr, Socket as Socket2};
 
 /// A simulated socket: the placeholder fd, with socket2's query and option
 /// methods answered by the world.
@@ -92,27 +92,10 @@ impl SimSocket<'_> {
         sim::connect_now(self.fd(), addr)
     }
 
-    /// See [`Socket2::type`].
-    pub fn r#type(&self) -> io::Result<Type> {
-        self.get_int(libc::SOL_SOCKET, libc::SO_TYPE)
-            .map(Type::from)
-    }
-
-    /// See [`Socket2::protocol`].
-    pub fn protocol(&self) -> io::Result<Option<socket2::Protocol>> {
-        self.get_int(libc::SOL_SOCKET, libc::SO_PROTOCOL)
-            .map(|p| (p != 0).then(|| socket2::Protocol::from(p)))
-    }
-
     /// See [`Socket2::take_error`].
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
         self.get_int(libc::SOL_SOCKET, libc::SO_ERROR)
             .map(|e| (e != 0).then(|| io::Error::from_raw_os_error(e)))
-    }
-
-    /// The placeholder is not a kernel socket; there is nothing to change.
-    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> {
-        Ok(())
     }
 
     /// See [`Socket2::tcp_nodelay`].
