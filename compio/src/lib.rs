@@ -63,14 +63,6 @@ pub use buf::bumpalo;
 pub use buf::bytes;
 #[cfg(feature = "smallvec")]
 pub use buf::smallvec;
-#[cfg(feature = "actor")]
-#[doc(inline)]
-pub use compio_actor as actor;
-#[cfg(feature = "compat")]
-pub use compio_compat as compat;
-#[cfg(feature = "dispatcher")]
-#[doc(inline)]
-pub use compio_dispatcher as dispatcher;
 #[cfg(feature = "fs")]
 #[doc(inline)]
 pub use compio_fs as fs;
@@ -82,9 +74,6 @@ pub use compio_macros::*;
 #[cfg(feature = "net")]
 #[doc(inline)]
 pub use compio_net as net;
-#[cfg(feature = "process")]
-#[doc(inline)]
-pub use compio_process as process;
 #[cfg(feature = "quic")]
 #[doc(inline)]
 pub use compio_quic as quic;
@@ -94,15 +83,9 @@ pub use compio_runtime as runtime;
 #[cfg(feature = "signal")]
 #[doc(inline)]
 pub use compio_signal as signal;
-#[cfg(feature = "term")]
-#[doc(inline)]
-pub use compio_term as term;
 #[cfg(feature = "tls")]
 #[doc(inline)]
 pub use compio_tls as tls;
-#[cfg(feature = "ws")]
-#[doc(inline)]
-pub use compio_ws as ws;
 #[cfg(feature = "time")]
 #[doc(inline)]
 pub use runtime::time;

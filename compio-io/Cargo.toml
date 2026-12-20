@@ -1,13 +1,17 @@
 [package]
-name = "compio-io"
-version = "0.11.0-beta.2"
-description = "IO traits for completion based async IO"
+name = "compio-dst-io"
+version = "0.11.0-beta.2-dst.1"
+description = "Interim fork of compio-io with simulation hooks, pending upstream; not for general use. IO traits for completion based async IO"
 categories = ["asynchronous"]
 keywords = ["async", "io"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_io"
 
 [dependencies]
 compio-buf = { workspace = true, features = ["arrayvec"] }

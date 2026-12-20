@@ -1,15 +1,17 @@
 [package]
-name = "compio-macros"
-version = "0.2.2"
-description = "Proc macro of compio"
+name = "compio-dst-macros"
+version = "0.2.2-dst.1"
+description = "Interim fork of compio-macros with simulation hooks, pending upstream; not for general use. Proc macro of compio"
 categories = ["asynchronous"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
 
 [lib]
 proc-macro = true
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_macros"
 
 [dependencies]
 proc-macro2 = "1.0.69"

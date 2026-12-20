@@ -1,13 +1,17 @@
 [package]
-name = "compio-fs"
-version = "0.13.0-beta.2"
-description = "Filesystem IO for compio"
+name = "compio-dst-fs"
+version = "0.13.0-beta.2-dst.1"
+description = "Interim fork of compio-fs with simulation hooks, pending upstream; not for general use. Filesystem IO for compio"
 categories = ["asynchronous", "filesystem"]
 keywords = ["async", "fs"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_fs"
 
 [package.metadata.docs.rs]
 all-features = true

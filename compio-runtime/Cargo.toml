@@ -1,13 +1,17 @@
 [package]
-name = "compio-runtime"
-version = "0.13.0-beta.2"
-description = "High-level runtime for compio"
+name = "compio-dst-runtime"
+version = "0.13.0-beta.2-dst.1"
+description = "Interim fork of compio-runtime with simulation hooks, pending upstream; not for general use. High-level runtime for compio"
 categories = ["asynchronous"]
 keywords = ["async", "runtime"]
 readme = "README.md"
 edition = { workspace = true }
 license = { workspace = true }
-repository = { workspace = true }
+repository = "https://github.com/mattisonchao/compio"
+
+[lib]
+# The upstream crate's name: code that uses this fork stays unchanged.
+name = "compio_runtime"
 
 [package.metadata.docs.rs]
 all-features = true
