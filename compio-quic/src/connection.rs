@@ -251,11 +251,11 @@ impl ConnectionInner {
             }
 
             if let Some(mut buf) = send_buf.take() {
-                if let Some(transmit) = state.conn.poll_transmit(
-                    crate::now(),
-                    self.socket.max_gso_segments(),
-                    &mut buf,
-                ) {
+                if let Some(transmit) =
+                    state
+                        .conn
+                        .poll_transmit(crate::now(), self.socket.max_gso_segments(), &mut buf)
+                {
                     transmit_fut.set(async move { self.socket.send(buf, &transmit).await }.fuse())
                 } else {
                     send_buf = Some(buf);
