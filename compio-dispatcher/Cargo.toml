@@ -1,6 +1,8 @@
 [package]
 name = "compio-dispatcher"
 version = "0.12.0-beta.2"
+# Not published from this branch: the build uses the upstream release.
+publish = false
 description = "Multithreading dispatcher for compio"
 categories = ["asynchronous"]
 keywords = ["async", "runtime"]

@@ -1,6 +1,8 @@
 [package]
 name = "compio-buf"
 version = "0.9.0-beta.2"
+# Not published from this branch: the build uses the upstream release.
+publish = false
 description = "Buffer trait for completion based async IO"
 categories = ["asynchronous"]
 keywords = ["async"]

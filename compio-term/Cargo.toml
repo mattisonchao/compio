@@ -1,6 +1,8 @@
 [package]
 name = "compio-term"
 version = "0.1.1"
+# Not published from this branch: the build uses the upstream release.
+publish = false
 description = "Completion-based terminal support for Compio"
 readme = "README.md"
 edition = { workspace = true }

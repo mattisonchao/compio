@@ -1,6 +1,8 @@
 [package]
 name = "compio-compat"
 version = "0.2.0-beta.1"
+# Not published from this branch: the build uses the upstream release.
+publish = false
 description = "Compatibility layer for compio to work with various async runtimes."
 categories = ["asynchronous", "filesystem", "network-programming"]
 keywords = ["async", "fs", "iocp", "io-uring", "net"]

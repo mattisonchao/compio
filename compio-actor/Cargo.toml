@@ -1,6 +1,8 @@
 [package]
 name = "compio-actor"
 version = "0.2.0-beta.1"
+# Not published from this branch: the build uses the upstream release.
+publish = false
 description = "Actors for Compio"
 categories = ["asynchronous", "concurrency"]
 keywords = ["actor", "async", "compio"]
