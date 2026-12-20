@@ -49,6 +49,9 @@ windows-sys = { workspace = true, features = ["Win32_Security_Authorization"] }
 libc = { workspace = true }
 rustix = { workspace = true, features = ["stdio", "fs"] }
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }
+
 [build-dependencies]
 cfg_aliases = { workspace = true }
 

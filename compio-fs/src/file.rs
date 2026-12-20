@@ -163,9 +163,18 @@ impl File {
     }
 
     /// Changes the permissions on the underlying file.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(sim)))]
     pub async fn set_permissions(&self, perm: Permissions) -> io::Result<()> {
         crate::spawn_blocking_with(self.to_shared_fd(), |file| file.set_permissions(perm.0)).await
+    }
+
+    /// Changes the permissions on the underlying file.
+    #[cfg(sim)]
+    pub async fn set_permissions(&self, perm: Permissions) -> io::Result<()> {
+        use std::os::unix::{fs::PermissionsExt, io::AsRawFd};
+
+        let h = compio_driver::sim::handle_of(self.as_raw_fd())?;
+        compio_driver::sim::with_world(|w| w.set_file_permissions(h, perm.0.mode()))
     }
 
     async fn sync_impl(&self, datasync: bool) -> io::Result<()> {

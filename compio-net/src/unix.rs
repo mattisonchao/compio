@@ -142,7 +142,7 @@ impl UnixListener {
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 }
 
@@ -268,7 +268,7 @@ impl UnixStream {
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 
     /// Splits a [`UnixStream`] into a read half and a write half, which can be
@@ -745,7 +745,7 @@ impl UnixSocket {
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 
     /// Binds the socket to the given address.

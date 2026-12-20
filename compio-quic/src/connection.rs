@@ -1,6 +1,7 @@
 use std::{
     collections::VecDeque,
     fmt::Debug,
+    future::poll_fn,
     net::{IpAddr, SocketAddr},
     pin::{Pin, pin},
     task::{Context, Poll, Waker},
@@ -14,7 +15,7 @@ use flume::{Receiver, Sender};
 use futures_util::{
     FutureExt, StreamExt,
     future::{self, Fuse, FusedFuture, LocalBoxFuture},
-    select, stream,
+    stream,
 };
 #[cfg(rustls)]
 use quinn_proto::crypto::rustls::HandshakeData;
@@ -28,6 +29,7 @@ use thiserror::Error;
 use crate::{
     RecvStream, SendStream, Socket,
     sync::{
+        event::Event,
         mutex_blocking::{Mutex, MutexGuard},
         shared::Shared,
     },
@@ -45,6 +47,11 @@ pub(crate) struct ConnectionState {
     pub(crate) error: Option<ConnectionError>,
     connected: bool,
     worker: Option<JoinHandle<()>>,
+    /// The worker has finished: the connection is drained.
+    drained: bool,
+    /// Wakes the `closed()` calls waiting for the connection to drain. A
+    /// dropped `closed()` drops its listener, so it leaves nothing behind.
+    on_drained: Event,
     poller: Option<Waker>,
     on_connected: Option<Waker>,
     on_handshake_data: Option<Waker>,
@@ -82,7 +89,7 @@ impl ConnectionState {
     }
 
     fn close(&mut self, error_code: VarInt, reason: Bytes) {
-        self.conn.close(Instant::now(), error_code, reason);
+        self.conn.close(crate::now(), error_code, reason);
         self.terminate(ConnectionError::LocallyClosed);
         self.wake();
     }
@@ -145,6 +152,8 @@ impl ConnectionInner {
                 connected: false,
                 error: None,
                 worker: None,
+                drained: false,
+                on_drained: Event::new(),
                 poller: None,
                 on_connected: None,
                 on_handshake_data: None,
@@ -200,36 +209,50 @@ impl ConnectionInner {
         let mut transmit_fut = pin!(Fuse::terminated());
 
         loop {
-            let mut state = select! {
-                _ = poller.select_next_some() => self.state(),
-                _ = timer => {
-                    timer.reset(None);
-                    let mut state = self.state();
-                    state.conn.handle_timeout(Instant::now());
-                    state
+            // Poll every source in a fixed order and handle all of those that
+            // are ready, rather than picking one ready source at random. The
+            // outcome then depends only on which sources are ready, so a
+            // deterministic runtime can reproduce it, and a busy source cannot
+            // starve the others.
+            let (sent, events, timed_out) = poll_fn(|cx| {
+                let woken = matches!(poller.poll_next_unpin(cx), Poll::Ready(Some(())));
+                let sent = transmit_fut.as_mut().poll(cx);
+                let events = match event_stream.poll_next_unpin(cx) {
+                    Poll::Ready(Some(events)) => Some(events),
+                    _ => None,
+                };
+                let timed_out = timer.poll_unpin(cx).is_ready();
+                if woken || sent.is_ready() || events.is_some() || timed_out {
+                    Poll::Ready((sent, events, timed_out))
+                } else {
+                    Poll::Pending
                 }
-                events = event_stream.select_next_some() => {
-                    let mut state = self.state();
-                    for event in events {
-                        match event {
-                            ConnectionEvent::Close(error_code, reason) => state.close(error_code, reason),
-                            ConnectionEvent::Proto(event) => state.conn.handle_event(event),
-                        }
-                    }
-                    state
-                },
-                buf = transmit_fut => {
-                    // The following line is required to avoid "type annotations needed" error
-                    let mut buf: Vec<_> = buf;
-                    buf.clear();
-                    send_buf = Some(buf);
-                    self.state()
-                },
-            };
+            })
+            .await;
+
+            let mut state = self.state();
+            if let Poll::Ready(buf) = sent {
+                // The following line is required to avoid "type annotations needed" error
+                let mut buf: Vec<_> = buf;
+                buf.clear();
+                send_buf = Some(buf);
+            }
+            // Handle received packets before timeouts, so that a packet which
+            // arrived in time is not preceded by a spurious timeout.
+            for event in events.into_iter().flatten() {
+                match event {
+                    ConnectionEvent::Close(error_code, reason) => state.close(error_code, reason),
+                    ConnectionEvent::Proto(event) => state.conn.handle_event(event),
+                }
+            }
+            if timed_out {
+                timer.reset(None);
+                state.conn.handle_timeout(crate::now());
+            }
 
             if let Some(mut buf) = send_buf.take() {
                 if let Some(transmit) = state.conn.poll_transmit(
-                    Instant::now(),
+                    crate::now(),
                     self.socket.max_gso_segments(),
                     &mut buf,
                 ) {
@@ -290,8 +313,11 @@ impl ConnectionInner {
             }
         }
 
+        let mut state = self.state();
+        state.drained = true;
+        state.on_drained.notify(usize::MAX);
         // Break the reference cycle.
-        if let Some(worker) = self.state().worker.take() {
+        if let Some(worker) = state.worker.take() {
             worker.detach();
         }
     }
@@ -654,9 +680,17 @@ impl Connection {
 
     /// Wait for the connection to be closed for any reason.
     pub async fn closed(&self) -> ConnectionError {
-        let worker = self.0.state().worker.take();
-        if let Some(worker) = worker {
-            let _ = worker.await;
+        // Wait for the worker to finish without owning its handle: dropping
+        // this future must not cancel the task that drives the connection.
+        loop {
+            let listener = {
+                let state = self.0.state();
+                if state.drained {
+                    break;
+                }
+                state.on_drained.listen()
+            };
+            listener.await;
         }
 
         self.0.try_state().unwrap_err()

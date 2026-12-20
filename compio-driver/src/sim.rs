@@ -1,0 +1,904 @@
+//! The simulation backend.
+//!
+//! With `--cfg compio_sim` the driver does no real I/O. Every operation is
+//! forwarded to the [`SimWorld`] installed on the current thread with
+//! [`install`], which models sockets, files and time in memory.
+//!
+//! # Completion model
+//!
+//! The world is polled like a future: an operation method returns
+//! [`Poll::Ready`] with the result, or [`Poll::Pending`] after storing the
+//! waker of the [`OpCx`]. Waking it makes the driver offer the operation again
+//! during this or the next driver poll. An operation never completes inside
+//! [`Proactor::push`](crate::Proactor::push).
+//!
+//! # Handles
+//!
+//! The world names its objects with [`SimHandle`]s and never sees kernel fd
+//! numbers. For each handle the driver gives the program a placeholder fd,
+//! which is safe to drop like any other fd. When the program closes it, by an
+//! explicit close operation or by dropping it, the driver calls
+//! [`SimWorld::close`].
+//!
+//! # Buffers
+//!
+//! The world copies bytes in and out during a call and never keeps a pointer
+//! to a buffer. Read buffers are zero-filled before they are handed over.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::CStr,
+    fmt,
+    io::{self, IoSlice},
+    net::{Shutdown, SocketAddr},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    rc::Rc,
+    task::{Poll, Waker},
+    time::Duration,
+};
+
+use rustix::{
+    fs::{Mode, OFlags},
+    net::{RecvFlags, ReturnFlags, SendFlags},
+};
+use socket2::SockAddr;
+
+use crate::op::Stat;
+
+/// A world object: a socket, a file or a directory.
+///
+/// The world assigns handles. They should be deterministic (for example a
+/// counter), because the driver reports dropped handles in handle order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SimHandle(u64);
+
+impl SimHandle {
+    /// Create a handle from its id.
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// The id of the handle.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// The id of an operation, unique per thread and assigned in push order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OpId(u64);
+
+impl OpId {
+    /// Create an op id.
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    /// The numeric value of the id.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// The context of an operation offered to the world.
+pub struct OpCx<'a> {
+    id: OpId,
+    waker: &'a Waker,
+}
+
+impl<'a> OpCx<'a> {
+    /// Create a context.
+    pub fn new(id: OpId, waker: &'a Waker) -> Self {
+        Self { id, waker }
+    }
+
+    /// The id of the operation.
+    pub fn id(&self) -> OpId {
+        self.id
+    }
+
+    /// The waker of the operation. Wake it when the operation can make
+    /// progress; the driver then offers the operation again.
+    pub fn waker(&self) -> &'a Waker {
+        self.waker
+    }
+}
+
+impl fmt::Debug for OpCx<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpCx").field("id", &self.id).finish()
+    }
+}
+
+/// What [`SimWorld::recv_msg`] received.
+#[derive(Debug, Clone)]
+pub struct RecvMeta {
+    /// Number of bytes written into the buffers, in order.
+    pub len: usize,
+    /// The source address, if any.
+    pub addr: Option<SockAddr>,
+    /// Number of bytes written into the control buffer.
+    pub control_len: usize,
+    /// Flags as returned in `msg_flags`.
+    pub flags: ReturnFlags,
+}
+
+impl RecvMeta {
+    /// Received `len` bytes with no address, control data or flags.
+    pub fn new(len: usize) -> Self {
+        Self {
+            len,
+            addr: None,
+            control_len: 0,
+            flags: ReturnFlags::empty(),
+        }
+    }
+}
+
+/// An entry of [`SimWorld::read_dir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimDirEntry {
+    /// The file name, without the directory.
+    pub name: std::ffi::OsString,
+    /// The file type bits of `st_mode` (`S_IFREG`, `S_IFDIR`, ...).
+    pub file_type: u32,
+    /// The inode number.
+    pub ino: u64,
+}
+
+/// The kind of an advisory file lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LockKind {
+    /// Many holders may share it.
+    Shared,
+    /// One holder only.
+    Exclusive,
+}
+
+/// The error returned by the default implementation of every method.
+pub fn unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "operation is not supported by the SimWorld",
+    )
+}
+
+fn unsupported_op<T>() -> Poll<io::Result<T>> {
+    Poll::Ready(Err(unsupported()))
+}
+
+pub(crate) fn first_mut<'a>(bufs: &'a mut [&mut [u8]]) -> &'a mut [u8] {
+    match bufs.iter_mut().find(|b| !b.is_empty()) {
+        Some(b) => b,
+        None => &mut [],
+    }
+}
+
+pub(crate) fn first<'a>(bufs: &'a [IoSlice<'_>]) -> &'a [u8] {
+    bufs.iter().find(|b| !b.is_empty()).map_or(&[], |b| b)
+}
+
+/// An in-memory model of the network, the file systems and time, that the
+/// simulation driver forwards every operation to.
+///
+/// All methods take `&self`; the driver never calls the world re-entrantly.
+/// Every method except [`poll`](Self::poll) has a default that reports
+/// [`Unsupported`](io::ErrorKind::Unsupported), or forwards to a more general
+/// method, so the trait can grow without breaking implementations.
+///
+/// A directory argument of `None` means the current directory of the caller.
+#[allow(unused_variables)]
+pub trait SimWorld {
+    /// Deliver due events and wake the operations they complete.
+    ///
+    /// With nothing due, the world may advance its clock by up to `timeout`
+    /// (`None`: until its next event). The driver passes `Some(ZERO)` when it
+    /// has other work to do.
+    fn poll(&self, timeout: Option<Duration>) -> io::Result<()>;
+
+    /// The operation was cancelled, or its driver dropped. Its waker will not
+    /// be used again.
+    fn cancel(&self, op: OpId) {}
+
+    /// The program closed the handle, explicitly or by dropping its fd.
+    fn close(&self, handle: SimHandle) {}
+
+    /// Create a socket.
+    fn socket(
+        &self,
+        cx: &mut OpCx<'_>,
+        domain: i32,
+        ty: i32,
+        protocol: i32,
+    ) -> Poll<io::Result<SimHandle>> {
+        unsupported_op()
+    }
+
+    /// Bind a socket.
+    fn bind(&self, cx: &mut OpCx<'_>, h: SimHandle, addr: &SockAddr) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Listen on a socket.
+    fn listen(&self, cx: &mut OpCx<'_>, h: SimHandle, backlog: i32) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Accept a connection, returning the new socket and the peer address.
+    fn accept(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<(SimHandle, SockAddr)>> {
+        unsupported_op()
+    }
+
+    /// Connect a socket. It is called again after each wake until it returns
+    /// `Ready`.
+    fn connect(&self, cx: &mut OpCx<'_>, h: SimHandle, addr: &SockAddr) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Shut down a socket.
+    fn shutdown(&self, cx: &mut OpCx<'_>, h: SimHandle, how: Shutdown) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Send data, with optional control data and destination. The other send
+    /// methods forward here by default.
+    fn send_msg(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        bufs: &[IoSlice<'_>],
+        control: &[u8],
+        addr: Option<&SockAddr>,
+        flags: SendFlags,
+    ) -> Poll<io::Result<usize>> {
+        unsupported_op()
+    }
+
+    /// Receive data, with control data and the source address. The other
+    /// receive methods forward here by default.
+    fn recv_msg(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        bufs: &mut [&mut [u8]],
+        control: &mut [u8],
+        flags: RecvFlags,
+    ) -> Poll<io::Result<RecvMeta>> {
+        unsupported_op()
+    }
+
+    /// Send data on a connected socket.
+    fn send(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        buf: &[u8],
+        flags: SendFlags,
+    ) -> Poll<io::Result<usize>> {
+        self.send_msg(cx, h, &[IoSlice::new(buf)], &[], None, flags)
+    }
+
+    /// Send vectored data on a connected socket.
+    fn send_vectored(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        bufs: &[IoSlice<'_>],
+        flags: SendFlags,
+    ) -> Poll<io::Result<usize>> {
+        self.send_msg(cx, h, bufs, &[], None, flags)
+    }
+
+    /// Send data to an address.
+    fn send_to(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        buf: &[u8],
+        addr: &SockAddr,
+        flags: SendFlags,
+    ) -> Poll<io::Result<usize>> {
+        self.send_msg(cx, h, &[IoSlice::new(buf)], &[], Some(addr), flags)
+    }
+
+    /// Send vectored data to an address.
+    fn send_to_vectored(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        bufs: &[IoSlice<'_>],
+        addr: &SockAddr,
+        flags: SendFlags,
+    ) -> Poll<io::Result<usize>> {
+        self.send_msg(cx, h, bufs, &[], Some(addr), flags)
+    }
+
+    /// Receive data on a socket.
+    fn recv(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        buf: &mut [u8],
+        flags: RecvFlags,
+    ) -> Poll<io::Result<usize>> {
+        self.recv_msg(cx, h, &mut [buf], &mut [], flags)
+            .map_ok(|m| m.len)
+    }
+
+    /// Receive vectored data on a socket.
+    fn recv_vectored(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        bufs: &mut [&mut [u8]],
+        flags: RecvFlags,
+    ) -> Poll<io::Result<usize>> {
+        self.recv_msg(cx, h, bufs, &mut [], flags).map_ok(|m| m.len)
+    }
+
+    /// Receive data and the source address.
+    fn recv_from(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        buf: &mut [u8],
+        flags: RecvFlags,
+    ) -> Poll<io::Result<(usize, Option<SockAddr>)>> {
+        self.recv_msg(cx, h, &mut [buf], &mut [], flags)
+            .map_ok(|m| (m.len, m.addr))
+    }
+
+    /// Receive vectored data and the source address.
+    fn recv_from_vectored(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        bufs: &mut [&mut [u8]],
+        flags: RecvFlags,
+    ) -> Poll<io::Result<(usize, Option<SockAddr>)>> {
+        self.recv_msg(cx, h, bufs, &mut [], flags)
+            .map_ok(|m| (m.len, m.addr))
+    }
+
+    /// Read from a handle without an offset (`read(2)`).
+    fn read(&self, cx: &mut OpCx<'_>, h: SimHandle, buf: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.recv(cx, h, buf, RecvFlags::empty())
+    }
+
+    /// Write to a handle without an offset (`write(2)`).
+    fn write(&self, cx: &mut OpCx<'_>, h: SimHandle, buf: &[u8]) -> Poll<io::Result<usize>> {
+        self.send(cx, h, buf, SendFlags::empty())
+    }
+
+    /// Open or create a file or directory.
+    fn open(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+        flags: OFlags,
+        mode: Mode,
+    ) -> Poll<io::Result<SimHandle>> {
+        unsupported_op()
+    }
+
+    /// Read from a file at an offset.
+    fn read_at(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        unsupported_op()
+    }
+
+    /// Write to a file at an offset.
+    fn write_at(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        offset: u64,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        unsupported_op()
+    }
+
+    /// Read from a file at an offset into vectored buffers. By default only
+    /// the first non-empty buffer is filled.
+    fn read_vectored_at(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        offset: u64,
+        bufs: &mut [&mut [u8]],
+    ) -> Poll<io::Result<usize>> {
+        self.read_at(cx, h, offset, first_mut(bufs))
+    }
+
+    /// Write to a file at an offset from vectored buffers. By default only the
+    /// first non-empty buffer is written.
+    fn write_vectored_at(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        offset: u64,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.write_at(cx, h, offset, first(bufs))
+    }
+
+    /// Flush a file to durable storage (`fsync`, or `fdatasync` when
+    /// `datasync`).
+    fn sync(&self, cx: &mut OpCx<'_>, h: SimHandle, datasync: bool) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Metadata of an open handle.
+    fn stat(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<Stat>> {
+        unsupported_op()
+    }
+
+    /// Metadata of a path.
+    fn path_stat(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+        follow_symlink: bool,
+    ) -> Poll<io::Result<Stat>> {
+        unsupported_op()
+    }
+
+    /// Truncate or extend a file.
+    fn truncate(&self, cx: &mut OpCx<'_>, h: SimHandle, size: u64) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Create a directory.
+    fn mkdir(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+        mode: Mode,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Rename a file or directory.
+    fn rename(
+        &self,
+        cx: &mut OpCx<'_>,
+        old_dir: Option<SimHandle>,
+        old_path: &CStr,
+        new_dir: Option<SimHandle>,
+        new_path: &CStr,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Remove a file, or an empty directory when `is_dir`.
+    fn unlink(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+        is_dir: bool,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Create a hard link `dst` to `src`.
+    fn hard_link(
+        &self,
+        cx: &mut OpCx<'_>,
+        src_dir: Option<SimHandle>,
+        src: &CStr,
+        dst_dir: Option<SimHandle>,
+        dst: &CStr,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Create a symlink `link` pointing to `target`.
+    fn symlink(
+        &self,
+        cx: &mut OpCx<'_>,
+        target: &CStr,
+        dir: Option<SimHandle>,
+        link: &CStr,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// The local address of a socket.
+    fn local_addr(&self, h: SimHandle) -> io::Result<SockAddr> {
+        Err(unsupported())
+    }
+
+    /// The peer address of a connected socket.
+    fn peer_addr(&self, h: SimHandle) -> io::Result<SockAddr> {
+        Err(unsupported())
+    }
+
+    /// Read a socket option into `buf`, returning its length. The arguments are
+    /// those `getsockopt(2)` would get.
+    fn getsockopt(&self, h: SimHandle, level: i32, name: i32, buf: &mut [u8]) -> io::Result<usize> {
+        Err(unsupported())
+    }
+
+    /// Set a socket option. The arguments are those `setsockopt(2)` would get.
+    fn setsockopt(&self, h: SimHandle, level: i32, name: i32, value: &[u8]) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Resolve a host name.
+    fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Err(unsupported())
+    }
+
+    /// Set the permission bits of a path (`chmod`).
+    fn set_permissions(&self, dir: Option<SimHandle>, path: &CStr, mode: u32) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// Set the permission bits of an open file (`fchmod`).
+    fn set_file_permissions(&self, h: SimHandle, mode: u32) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    /// List a directory. The order is the world's; `.` and `..` are not
+    /// included.
+    fn read_dir(
+        &self,
+        cx: &mut OpCx<'_>,
+        dir: Option<SimHandle>,
+        path: &CStr,
+    ) -> Poll<io::Result<Vec<SimDirEntry>>> {
+        unsupported_op()
+    }
+
+    /// Take an advisory lock on an open file, as `flock(2)` does: the lock
+    /// belongs to the open handle, and a second handle of the same file
+    /// conflicts. Without `wait`, a conflict fails with `EWOULDBLOCK`; with
+    /// it, the op stays pending until the lock can be taken.
+    fn lock(
+        &self,
+        cx: &mut OpCx<'_>,
+        h: SimHandle,
+        kind: LockKind,
+        wait: bool,
+    ) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+
+    /// Release the lock held through a handle. Closing the handle releases it
+    /// too.
+    fn unlock(&self, cx: &mut OpCx<'_>, h: SimHandle) -> Poll<io::Result<()>> {
+        unsupported_op()
+    }
+}
+
+/// The per-thread simulation state: the world and the fd table.
+pub(crate) struct Context {
+    world: Rc<dyn SimWorld>,
+    fds: RefCell<FdTable>,
+    next_op: Cell<u64>,
+}
+
+thread_local! {
+    static CONTEXT: RefCell<Option<Rc<Context>>> = const { RefCell::new(None) };
+}
+
+/// A world together with its fd table: what a thread runs against while the
+/// context is [entered](SimContext::enter).
+#[derive(Clone)]
+pub struct SimContext(Rc<Context>);
+
+impl SimContext {
+    /// Create a context for `world`, with an empty fd table.
+    pub fn new(world: Rc<dyn SimWorld>) -> io::Result<Self> {
+        Ok(Self(Rc::new(Context {
+            world,
+            fds: RefCell::new(FdTable::new()?),
+            next_op: Cell::new(1),
+        })))
+    }
+
+    /// The world of this context.
+    pub fn world(&self) -> Rc<dyn SimWorld> {
+        self.0.world.clone()
+    }
+
+    /// Make this the current context of the thread until the guard drops,
+    /// which restores the previous one. Contexts may nest.
+    ///
+    /// Drivers built while it is current use it for their whole life; the
+    /// sync calls of compio-net and compio-fs use whichever is current.
+    pub fn enter(&self) -> WorldGuard {
+        let previous = CONTEXT.with_borrow_mut(|slot| slot.replace(self.0.clone()));
+        WorldGuard {
+            previous,
+            _p: std::marker::PhantomData,
+        }
+    }
+}
+
+impl fmt::Debug for SimContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SimContext").finish_non_exhaustive()
+    }
+}
+
+/// Install `world` on the current thread, in a new [`SimContext`], until the
+/// guard drops. Drivers built on this thread, and the sync calls of
+/// compio-net and compio-fs, use it.
+pub fn install(world: Rc<dyn SimWorld>) -> io::Result<WorldGuard> {
+    Ok(SimContext::new(world)?.enter())
+}
+
+/// Restores the previous context of the thread when dropped.
+#[must_use = "dropping the guard leaves the context"]
+pub struct WorldGuard {
+    previous: Option<Rc<Context>>,
+    _p: std::marker::PhantomData<*const ()>,
+}
+
+impl fmt::Debug for WorldGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorldGuard").finish_non_exhaustive()
+    }
+}
+
+impl Drop for WorldGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CONTEXT.with_borrow_mut(|slot| *slot = previous);
+    }
+}
+
+/// The world installed on the current thread.
+pub fn world() -> Option<Rc<dyn SimWorld>> {
+    current().map(|ctx| ctx.world.clone())
+}
+
+pub(crate) fn current() -> Option<Rc<Context>> {
+    CONTEXT.with_borrow(|slot| slot.clone())
+}
+
+fn not_installed() -> io::Error {
+    io::Error::other("no SimWorld is installed on this thread")
+}
+
+pub(crate) fn current_or_err() -> io::Result<Rc<Context>> {
+    current().ok_or_else(not_installed)
+}
+
+/// Call `f` with the world installed on the current thread.
+pub fn with_world<R>(f: impl FnOnce(&dyn SimWorld) -> io::Result<R>) -> io::Result<R> {
+    let ctx = current_or_err()?;
+    f(&*ctx.world)
+}
+
+/// The handle behind a placeholder fd.
+///
+/// Fails with `EBADF` for an fd the simulation did not create.
+pub fn handle_of(fd: RawFd) -> io::Result<SimHandle> {
+    current_or_err()?.handle(fd)
+}
+
+/// The directory handle behind `fd`: `None` for `AT_FDCWD`.
+pub fn dir_of(fd: RawFd) -> io::Result<Option<SimHandle>> {
+    current_or_err()?.dir(fd)
+}
+
+/// Connect a socket without waiting, as a non-blocking `connect(2)` does for
+/// a datagram socket. A world that cannot connect immediately gets the
+/// attempt cancelled, and the call fails with
+/// [`WouldBlock`](io::ErrorKind::WouldBlock).
+pub fn connect_now(fd: RawFd, addr: &SockAddr) -> io::Result<()> {
+    let ctx = current_or_err()?;
+    let h = ctx.handle(fd)?;
+    let id = ctx.next_op_id();
+    let waker = Waker::noop();
+    let mut cx = OpCx::new(id, waker);
+    match ctx.world.connect(&mut cx, h, addr) {
+        Poll::Ready(res) => res,
+        Poll::Pending => {
+            ctx.world.cancel(id);
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+}
+
+impl Context {
+    pub(crate) fn world(&self) -> &dyn SimWorld {
+        &*self.world
+    }
+
+    pub(crate) fn next_op_id(&self) -> OpId {
+        let id = self.next_op.get();
+        self.next_op.set(id + 1);
+        OpId(id)
+    }
+
+    pub(crate) fn handle(&self, fd: RawFd) -> io::Result<SimHandle> {
+        self.fds
+            .borrow()
+            .entries
+            .get(&fd)
+            .map(|e| e.handle)
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    pub(crate) fn dir(&self, fd: RawFd) -> io::Result<Option<SimHandle>> {
+        if fd == libc::AT_FDCWD {
+            Ok(None)
+        } else {
+            self.handle(fd).map(Some)
+        }
+    }
+
+    /// Create a placeholder fd for `handle`.
+    pub(crate) fn new_fd(&self, handle: SimHandle) -> io::Result<OwnedFd> {
+        let res = self.fds.borrow_mut().insert(handle);
+        res.inspect_err(|_| self.world.close(handle))
+    }
+
+    /// Close a placeholder fd explicitly.
+    pub(crate) fn close_fd(&self, fd: OwnedFd) {
+        let entry = self.fds.borrow_mut().entries.remove(&fd.as_raw_fd());
+        if let Some(entry) = entry {
+            self.world.close(entry.handle);
+        }
+        drop(fd);
+    }
+
+    /// Report the placeholders the program dropped, in handle order.
+    pub(crate) fn reap(&self) -> io::Result<()> {
+        let closed = self.fds.borrow_mut().reap();
+        for h in closed {
+            self.world.close(h);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn epoll_fd(&self) -> RawFd {
+        self.fds.borrow().epoll.as_raw_fd()
+    }
+}
+
+struct FdEntry {
+    handle: SimHandle,
+    // The pipe behind the placeholder (device and inode).
+    pipe: (libc::dev_t, libc::ino_t),
+    // The write end of the placeholder pipe. It keeps the pipe alive, so no
+    // other pipe can get the same inode number while the entry exists.
+    _watch: OwnedFd,
+}
+
+/// The device and inode that `fd` names, or `None` if it is not open.
+fn pipe_of(fd: RawFd) -> Option<(libc::dev_t, libc::ino_t)> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` only writes `stat`, and fails on a number that is not
+    // open.
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: `fstat` succeeded, so it filled `stat`.
+    let stat = unsafe { stat.assume_init() };
+    Some((stat.st_dev, stat.st_ino))
+}
+
+struct FdTable {
+    // Nothing is registered on it: it is the fd the driver offers for polling.
+    epoll: OwnedFd,
+    entries: HashMap<RawFd, FdEntry>,
+    // Dropped handles found when their number came back, reported with the
+    // next reap so that kernel fd numbering cannot change when the world
+    // learns about a close.
+    stale: Vec<SimHandle>,
+}
+
+impl FdTable {
+    fn new() -> io::Result<Self> {
+        let epoll = crate::syscall!(libc::epoll_create1(libc::EPOLL_CLOEXEC))?;
+        // SAFETY: `epoll_create1` returned a new fd.
+        let epoll = unsafe { OwnedFd::from_raw_fd(epoll as RawFd) };
+        Ok(Self {
+            epoll,
+            entries: HashMap::new(),
+            stale: Vec::new(),
+        })
+    }
+
+    /// Create a placeholder for `handle`.
+    fn insert(&mut self, handle: SimHandle) -> io::Result<OwnedFd> {
+        // The program gets the read end. It is non-blocking, so a stray real
+        // `read` fails instead of hanging.
+        let (fd, watch) = rustix::pipe::pipe_with(
+            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
+        )?;
+        let raw = fd.as_raw_fd();
+        let pipe = pipe_of(raw).ok_or_else(io::Error::last_os_error)?;
+        // The program closed the old placeholder with this number, and we have
+        // not reaped it yet.
+        if let Some(stale) = self.entries.remove(&raw) {
+            self.stale.push(stale.handle);
+        }
+        self.entries.insert(
+            raw,
+            FdEntry {
+                handle,
+                pipe,
+                _watch: watch,
+            },
+        );
+        Ok(fd)
+    }
+
+    /// Take the handles whose placeholder the program closed, in handle order.
+    ///
+    /// A placeholder is closed once its number no longer names its pipe. This
+    /// looks only at the fd numbers, never at whether the pipe is still open
+    /// somewhere: a process forked on any thread holds a copy of every fd
+    /// until it execs, for a time no simulation controls.
+    fn reap(&mut self) -> Vec<SimHandle> {
+        let mut closed = std::mem::take(&mut self.stale);
+        self.entries.retain(|&raw, entry| {
+            let open = pipe_of(raw) == Some(entry.pipe);
+            if !open {
+                closed.push(entry.handle);
+            }
+            open
+        });
+        closed.sort_unstable();
+        closed
+    }
+}
+
+/// An operation that calls the world directly, for compio crates whose calls
+/// have no kernel op (listing a directory, file locks).
+///
+/// `f` is offered to the world like any op: it returns `Pending` after storing
+/// the waker, and is called again after a wake. Its value is available from
+/// [`IntoInner`](compio_buf::IntoInner) once the op completed.
+pub struct WorldCall<F, T> {
+    f: F,
+    value: Option<T>,
+}
+
+impl<F, T> WorldCall<F, T>
+where
+    F: FnMut(&dyn SimWorld, &mut OpCx<'_>) -> Poll<io::Result<T>>,
+{
+    /// Create the op.
+    pub fn new(f: F) -> Self {
+        Self { f, value: None }
+    }
+
+    pub(crate) fn call(
+        &mut self,
+        world: &dyn SimWorld,
+        cx: &mut OpCx<'_>,
+    ) -> Poll<io::Result<usize>> {
+        match (self.f)(world, cx) {
+            Poll::Ready(Ok(value)) => {
+                self.value = Some(value);
+                Poll::Ready(Ok(0))
+            }
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<F, T> compio_buf::IntoInner for WorldCall<F, T> {
+    type Inner = Option<T>;
+
+    fn into_inner(self) -> Self::Inner {
+        self.value
+    }
+}

@@ -1,6 +1,10 @@
 use crate::sys::prelude::*;
 
 cfg_select! {
+    sim => {
+        mod sim;
+        mod_use![fallback];
+    }
     fusion => {
         mod iour;
         mod poll;

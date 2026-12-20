@@ -31,6 +31,13 @@ pub use stdio::*;
 mod utils;
 pub use utils::*;
 
+#[cfg(unix)]
+mod lock;
+#[cfg(unix)]
+mod read_dir;
+#[cfg(unix)]
+pub use read_dir::*;
+
 #[cfg(dirfd)]
 mod dirfd;
 #[cfg(dirfd)]
@@ -89,6 +96,7 @@ pub(crate) fn spawn_blocking_named<T: Send + 'static>(
     }
 }
 
+#[cfg_attr(sim, allow(dead_code))]
 pub(crate) async fn spawn_blocking_with<T, R, F>(fd: SharedFd<T>, f: F) -> io::Result<R>
 where
     T: Sync + 'static,

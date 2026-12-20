@@ -555,7 +555,7 @@ impl UdpSocket {
     ///
     /// [`set_broadcast`]: method@Self::set_broadcast
     pub fn broadcast(&self) -> io::Result<bool> {
-        self.inner.socket.broadcast()
+        self.inner.sys().broadcast()
     }
 
     /// Sets the value of the `SO_BROADCAST` option for this socket.
@@ -563,7 +563,7 @@ impl UdpSocket {
     /// When enabled, this socket is allowed to send packets to a broadcast
     /// address.
     pub fn set_broadcast(&self, on: bool) -> io::Result<()> {
-        self.inner.socket.set_broadcast(on)
+        self.inner.sys().set_broadcast(on)
     }
 
     /// Gets the value of the `IP_MULTICAST_LOOP` option for this socket.
@@ -572,7 +572,7 @@ impl UdpSocket {
     ///
     /// [`set_multicast_loop_v4`]: method@Self::set_multicast_loop_v4
     pub fn multicast_loop_v4(&self) -> io::Result<bool> {
-        self.inner.socket.multicast_loop_v4()
+        self.inner.sys().multicast_loop_v4()
     }
 
     /// Sets the value of the `IP_MULTICAST_LOOP` option for this socket.
@@ -583,7 +583,7 @@ impl UdpSocket {
     ///
     /// This may not have any effect on IPv6 sockets.
     pub fn set_multicast_loop_v4(&self, on: bool) -> io::Result<()> {
-        self.inner.socket.set_multicast_loop_v4(on)
+        self.inner.sys().set_multicast_loop_v4(on)
     }
 
     /// Gets the value of the `IP_MULTICAST_TTL` option for this socket.
@@ -592,7 +592,7 @@ impl UdpSocket {
     ///
     /// [`set_multicast_ttl_v4`]: method@Self::set_multicast_ttl_v4
     pub fn multicast_ttl_v4(&self) -> io::Result<u32> {
-        self.inner.socket.multicast_ttl_v4()
+        self.inner.sys().multicast_ttl_v4()
     }
 
     /// Sets the value of the `IP_MULTICAST_TTL` option for this socket.
@@ -605,7 +605,7 @@ impl UdpSocket {
     ///
     /// This may not have any effect on IPv6 sockets.
     pub fn set_multicast_ttl_v4(&self, ttl: u32) -> io::Result<()> {
-        self.inner.socket.set_multicast_ttl_v4(ttl)
+        self.inner.sys().set_multicast_ttl_v4(ttl)
     }
 
     /// Gets the value of the `IPV6_MULTICAST_LOOP` option for this socket.
@@ -614,7 +614,7 @@ impl UdpSocket {
     ///
     /// [`set_multicast_loop_v6`]: method@Self::set_multicast_loop_v6
     pub fn multicast_loop_v6(&self) -> io::Result<bool> {
-        self.inner.socket.multicast_loop_v6()
+        self.inner.sys().multicast_loop_v6()
     }
 
     /// Sets the value of the `IPV6_MULTICAST_LOOP` option for this socket.
@@ -625,7 +625,7 @@ impl UdpSocket {
     ///
     /// This may not have any effect on IPv4 sockets.
     pub fn set_multicast_loop_v6(&self, on: bool) -> io::Result<()> {
-        self.inner.socket.set_multicast_loop_v6(on)
+        self.inner.sys().set_multicast_loop_v6(on)
     }
 
     /// Gets the value of the `IPV6_TCLASS` option for this socket.
@@ -645,7 +645,7 @@ impl UdpSocket {
         target_os = "cygwin",
     ))]
     pub fn tclass_v6(&self) -> io::Result<u32> {
-        self.inner.socket.tclass_v6()
+        self.inner.sys().tclass_v6()
     }
 
     /// Sets the value for the `IPV6_TCLASS` option on this socket.
@@ -668,7 +668,7 @@ impl UdpSocket {
         target_os = "cygwin",
     ))]
     pub fn set_tclass_v6(&self, tclass: u32) -> io::Result<()> {
-        self.inner.socket.set_tclass_v6(tclass)
+        self.inner.sys().set_tclass_v6(tclass)
     }
 
     /// Gets the value of the `IP_TTL` option for this socket.
@@ -677,7 +677,7 @@ impl UdpSocket {
     ///
     /// [`set_ttl_v4`]: method@Self::set_ttl_v4
     pub fn ttl_v4(&self) -> io::Result<u32> {
-        self.inner.socket.ttl_v4()
+        self.inner.sys().ttl_v4()
     }
 
     /// Sets the value for the `IP_TTL` option on this socket.
@@ -685,7 +685,7 @@ impl UdpSocket {
     /// This value sets the time-to-live field that is used in every packet sent
     /// from this socket.
     pub fn set_ttl_v4(&self, ttl: u32) -> io::Result<()> {
-        self.inner.socket.set_ttl_v4(ttl)
+        self.inner.sys().set_ttl_v4(ttl)
     }
 
     /// Gets the value of the `IP_TOS` option for this socket.
@@ -702,7 +702,7 @@ impl UdpSocket {
         target_os = "haiku"
     )))]
     pub fn tos_v4(&self) -> io::Result<u32> {
-        self.inner.socket.tos_v4()
+        self.inner.sys().tos_v4()
     }
 
     /// Sets the value for the `IP_TOS` option on this socket.
@@ -721,7 +721,7 @@ impl UdpSocket {
         target_os = "haiku"
     )))]
     pub fn set_tos_v4(&self, tos: u32) -> io::Result<()> {
-        self.inner.socket.set_tos_v4(tos)
+        self.inner.sys().set_tos_v4(tos)
     }
 
     /// Gets the value for the `SO_BINDTODEVICE` option on this socket
@@ -729,7 +729,7 @@ impl UdpSocket {
     /// This value gets the socket-bound device's interface name.
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux",))]
     pub fn device(&self) -> io::Result<Option<Vec<u8>>> {
-        self.inner.socket.device()
+        self.inner.sys().device()
     }
 
     /// Sets the value for the `SO_BINDTODEVICE` option on this socket
@@ -741,7 +741,7 @@ impl UdpSocket {
     /// If `interface` is `None` or an empty string it removes the binding.
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
     pub fn bind_device(&self, interface: Option<&[u8]>) -> io::Result<()> {
-        self.inner.socket.bind_device(interface)
+        self.inner.sys().bind_device(interface)
     }
 
     /// Executes an operation of the `IP_ADD_MEMBERSHIP` type.
@@ -752,7 +752,7 @@ impl UdpSocket {
     /// multicast group. If it's equal to `INADDR_ANY` then an appropriate
     /// interface is chosen by the system.
     pub fn join_multicast_v4(&self, multiaddr: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
-        self.inner.socket.join_multicast_v4(multiaddr, interface)
+        self.inner.sys().join_multicast_v4(multiaddr, interface)
     }
 
     /// Executes an operation of the `IPV6_ADD_MEMBERSHIP` type.
@@ -761,7 +761,7 @@ impl UdpSocket {
     /// The address must be a valid multicast address, and `interface` is the
     /// index of the interface to join/leave (or 0 to indicate any interface).
     pub fn join_multicast_v6(&self, multiaddr: &Ipv6Addr, interface: u32) -> io::Result<()> {
-        self.inner.socket.join_multicast_v6(multiaddr, interface)
+        self.inner.sys().join_multicast_v6(multiaddr, interface)
     }
 
     /// Executes an operation of the `IP_DROP_MEMBERSHIP` type.
@@ -770,7 +770,7 @@ impl UdpSocket {
     ///
     /// [`join_multicast_v4`]: method@Self::join_multicast_v4
     pub fn leave_multicast_v4(&self, multiaddr: &Ipv4Addr, interface: &Ipv4Addr) -> io::Result<()> {
-        self.inner.socket.leave_multicast_v4(multiaddr, interface)
+        self.inner.sys().leave_multicast_v4(multiaddr, interface)
     }
 
     /// Executes an operation of the `IPV6_DROP_MEMBERSHIP` type.
@@ -779,12 +779,12 @@ impl UdpSocket {
     ///
     /// [`join_multicast_v6`]: method@Self::join_multicast_v6
     pub fn leave_multicast_v6(&self, multiaddr: &Ipv6Addr, interface: u32) -> io::Result<()> {
-        self.inner.socket.leave_multicast_v6(multiaddr, interface)
+        self.inner.sys().leave_multicast_v6(multiaddr, interface)
     }
 
     /// Returns the value of the `SO_ERROR` option.
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
-        self.inner.socket.take_error()
+        self.inner.sys().take_error()
     }
 
     /// Gets a socket option.

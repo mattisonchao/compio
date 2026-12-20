@@ -13,6 +13,8 @@ use compio_buf::{
 use compio_driver::op::Disconnect;
 #[cfg(unix)]
 use compio_driver::op::{Bind, CreateSocket, Listen, ShutdownSocket};
+#[cfg(not(compio_sim))]
+use compio_driver::syscall;
 use compio_driver::{
     AsFd, AsRawFd, BorrowedFd, BufferRef, OpCode, RawFd, ResultTakeBuffer, SharedFd, TakeBuffer,
     ToSharedFd,
@@ -23,7 +25,6 @@ use compio_driver::{
         Send, SendFlags, SendMsg, SendMsgZc, SendTo, SendToVectored, SendToVectoredZc, SendToZc,
         SendVectored, SendVectoredZc, SendZc, VecBufResultExt,
     },
-    syscall,
 };
 use compio_runtime::{Attacher, Runtime, SubmitMulti, SubmitMultiStream, fd::PollFd};
 use futures_util::{Stream, StreamExt};
@@ -56,6 +57,11 @@ cfg_select! {
     }
 }
 
+#[cfg(compio_sim)]
+mod sim;
+#[cfg(compio_sim)]
+pub(crate) use sim::{get_into as sim_get_option, set_raw as sim_set_option};
+
 cfg_select! {
     target_os = "linux" => {
         #[path = "linux.rs"]
@@ -74,6 +80,20 @@ pub struct Socket {
 }
 
 impl Socket {
+    /// The socket's queries and options: socket2's, or under
+    /// `--cfg compio_sim` a shim that asks the simulation world.
+    #[cfg(not(compio_sim))]
+    pub(crate) fn sys(&self) -> &Socket2 {
+        &self.socket
+    }
+
+    /// The socket's queries and options: socket2's, or under
+    /// `--cfg compio_sim` a shim that asks the simulation world.
+    #[cfg(compio_sim)]
+    pub(crate) fn sys(&self) -> sim::SimSocket<'_> {
+        sim::SimSocket(&self.socket)
+    }
+
     pub fn from_socket2(socket: Socket2) -> io::Result<Self> {
         Ok(Self {
             socket: Attacher::new(socket)?,
@@ -82,11 +102,11 @@ impl Socket {
     }
 
     pub fn peer_addr(&self) -> io::Result<SockAddr> {
-        self.socket.peer_addr()
+        self.sys().peer_addr()
     }
 
     pub fn local_addr(&self) -> io::Result<SockAddr> {
-        self.socket.local_addr()
+        self.sys().local_addr()
     }
 
     pub fn to_poll_fd(&self) -> io::Result<PollFd<Socket2>> {
@@ -139,7 +159,7 @@ impl Socket {
     }
 
     pub fn connect(&self, addr: &SockAddr) -> io::Result<()> {
-        self.socket.connect(addr)
+        self.sys().connect(addr)
     }
 
     pub async fn connect_async(&self, addr: &SockAddr) -> io::Result<()> {
@@ -171,8 +191,8 @@ impl Socket {
     #[cfg(windows)]
     pub async fn accept(&self) -> io::Result<(Self, SockAddr)> {
         let domain = self.local_addr()?.domain();
-        let ty = self.socket.r#type()?;
-        let protocol = self.socket.protocol()?;
+        let ty = self.sys().r#type()?;
+        let protocol = self.sys().protocol()?;
         let accept_sock = Socket2::new(domain, ty, protocol)?;
         self.accept_with(Self::from_socket2(accept_sock)?).await
     }
@@ -556,20 +576,34 @@ impl Socket {
 
     #[cfg(unix)]
     pub unsafe fn get_socket_option<T: Copy>(&self, level: i32, name: i32) -> io::Result<T> {
-        let mut value: MaybeUninit<T> = MaybeUninit::uninit();
-        let mut len = size_of::<T>() as libc::socklen_t;
-        syscall!(libc::getsockopt(
-            self.socket.as_raw_fd(),
-            level,
-            name,
-            value.as_mut_ptr() as _,
-            &mut len
-        ))
-        .map(|_| {
-            debug_assert_eq!(len as usize, size_of::<T>());
-            // SAFETY: The value is initialized by `getsockopt`.
-            unsafe { value.assume_init() }
-        })
+        #[cfg(compio_sim)]
+        {
+            let mut value: MaybeUninit<T> = MaybeUninit::zeroed();
+            // SAFETY: the bytes of `value` are initialized (zeroed) and owned here.
+            let buf = unsafe {
+                std::slice::from_raw_parts_mut(value.as_mut_ptr().cast::<u8>(), size_of::<T>())
+            };
+            sim_get_option(self.socket.as_raw_fd(), level, name, buf)?;
+            // SAFETY: the caller guarantees that `T` matches the option.
+            Ok(unsafe { value.assume_init() })
+        }
+        #[cfg(not(compio_sim))]
+        {
+            let mut value: MaybeUninit<T> = MaybeUninit::uninit();
+            let mut len = size_of::<T>() as libc::socklen_t;
+            syscall!(libc::getsockopt(
+                self.socket.as_raw_fd(),
+                level,
+                name,
+                value.as_mut_ptr() as _,
+                &mut len
+            ))
+            .map(|_| {
+                debug_assert_eq!(len as usize, size_of::<T>());
+                // SAFETY: The value is initialized by `getsockopt`.
+                unsafe { value.assume_init() }
+            })
+        }
     }
 
     #[cfg(windows)]
@@ -600,6 +634,15 @@ impl Socket {
         name: i32,
         value: &T,
     ) -> io::Result<()> {
+        #[cfg(compio_sim)]
+        {
+            // SAFETY: the caller guarantees that `T` is the plain value of the option.
+            let bytes = unsafe {
+                std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>())
+            };
+            sim_set_option(self.socket.as_raw_fd(), level, name, bytes)
+        }
+        #[cfg(not(compio_sim))]
         syscall!(libc::setsockopt(
             self.socket.as_raw_fd(),
             level,

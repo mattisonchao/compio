@@ -32,6 +32,8 @@ pub mod fd;
 #[cfg(feature = "time")]
 pub mod time;
 
+#[cfg(feature = "time")]
+use std::sync::Arc;
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -48,7 +50,10 @@ use compio_buf::{BufResult, IntoInner};
 use compio_driver::{AsRawFd, DriverType, OpCode, Proactor, ProactorBuilder, RawFd, op::Asyncify};
 pub use compio_driver::{BufferPool, ErrorExt};
 use compio_executor::{Executor, ExecutorConfig};
-pub use compio_executor::{JoinError, JoinHandle, ResumeUnwind, SpawnMeta, console};
+pub use compio_executor::{
+    JoinError, JoinHandle, ResumeUnwind, Runnable, Scheduler, SchedulerFactory, SpawnMeta, TaskKey,
+    TaskTag, console,
+};
 use compio_log::{debug, instrument};
 
 use crate::affinity::bind_to_cpu_set;
@@ -160,6 +165,63 @@ impl Runtime {
     /// The return value indicates whether there are still tasks in the queue.
     pub fn run(&self) -> bool {
         self.executor.tick()
+    }
+
+    /// Low level API to control the runtime.
+    ///
+    /// Returns whether a task is scheduled to run, or a cancelled task waits
+    /// to be dropped, so that [`run`](Self::run) has work to do.
+    ///
+    /// A loop driving several runtimes on one thread uses this to find the
+    /// runtimes that a task of another one has woken.
+    pub fn has_scheduled_tasks(&self) -> bool {
+        self.executor.has_task()
+    }
+
+    /// Returns the number of alive tasks in the runtime.
+    ///
+    /// A task is alive from the moment it is spawned until it completes or
+    /// its cancellation is processed, whether it is scheduled to run or
+    /// waiting to be woken. The future passed to [`block_on`](Self::block_on)
+    /// is not a task and is not counted.
+    pub fn num_alive_tasks(&self) -> usize {
+        self.executor.num_alive_tasks()
+    }
+
+    /// Returns the tag that a task spawned now gets.
+    ///
+    /// See [`Executor::current_tag`](compio_executor::Executor::current_tag).
+    pub fn current_tag(&self) -> TaskTag {
+        self.executor.current_tag()
+    }
+
+    /// Runs `f` with `tag` as the [current tag](Self::current_tag), so that
+    /// the tasks it spawns, and in turn the tasks those spawn, carry `tag`.
+    ///
+    /// ```
+    /// use compio_runtime::{Runtime, TaskTag};
+    ///
+    /// let rt = Runtime::new().unwrap();
+    /// let tag = rt.block_on(async {
+    ///     let rt = Runtime::current();
+    ///     rt.with_tag(TaskTag(1), || {
+    ///         compio_runtime::spawn(async { Runtime::current().current_tag() })
+    ///     })
+    ///     .await
+    /// });
+    /// assert_eq!(tag.unwrap(), TaskTag(1));
+    /// ```
+    pub fn with_tag<R>(&self, tag: TaskTag, f: impl FnOnce() -> R) -> R {
+        self.executor.with_tag(tag, f)
+    }
+
+    /// Cancels every task tagged `tag`, and returns how many there are.
+    ///
+    /// Their futures are dropped before the runtime polls another task, and
+    /// their [`JoinHandle`]s return [`JoinError::Cancelled`]. See
+    /// [`Executor::cancel_tagged`](compio_executor::Executor::cancel_tagged).
+    pub fn cancel_tagged(&self, tag: TaskTag) -> usize {
+        self.executor.cancel_tagged(tag)
     }
 
     /// Low level API to control the runtime.
@@ -441,6 +503,9 @@ pub struct RuntimeBuilder {
     sync_queue_size: usize,
     local_queue_size: usize,
     event_interval: u32,
+    #[cfg(feature = "time")]
+    clock: Option<time::ClockHandle>,
+    scheduler: Option<SchedulerFactory>,
 }
 
 impl Default for RuntimeBuilder {
@@ -458,6 +523,9 @@ impl RuntimeBuilder {
             sync_queue_size: 64,
             local_queue_size: 64,
             thread_affinity: HashSet::new(),
+            #[cfg(feature = "time")]
+            clock: None,
+            scheduler: None,
         }
     }
 
@@ -501,6 +569,22 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Sets a custom [`Clock`](time::Clock) for the runtime's timers.
+    #[cfg(feature = "time")]
+    pub fn clock(&mut self, clock: Arc<dyn time::Clock>) -> &mut Self {
+        self.clock = Some(time::ClockHandle(clock));
+        self
+    }
+
+    /// Sets the [`Scheduler`] that decides the order in which runnable tasks
+    /// are polled. By default they are polled in FIFO order.
+    ///
+    /// The factory is called once for every runtime built.
+    pub fn scheduler(&mut self, factory: SchedulerFactory) -> &mut Self {
+        self.scheduler = Some(factory);
+        self
+    }
+
     /// Build [`Runtime`].
     pub fn build(&self) -> io::Result<Runtime> {
         let RuntimeBuilder {
@@ -509,6 +593,9 @@ impl RuntimeBuilder {
             sync_queue_size,
             local_queue_size,
             event_interval,
+            #[cfg(feature = "time")]
+            clock,
+            scheduler,
         } = self;
 
         if !thread_affinity.is_empty() {
@@ -520,12 +607,13 @@ impl RuntimeBuilder {
             sync_queue_size: *sync_queue_size,
             local_queue_size: *local_queue_size,
             waker: Some(driver.waker()),
+            scheduler: scheduler.clone(),
         });
         Ok(Runtime {
             executor: Rc::new(executor),
             driver: Rc::new(RefCell::new(driver)),
             #[cfg(feature = "time")]
-            timer_runtime: Rc::new(RefCell::new(TimerRuntime::new())),
+            timer_runtime: Rc::new(RefCell::new(TimerRuntime::new(clock.clone()))),
         })
     }
 }
