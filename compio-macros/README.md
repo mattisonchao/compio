@@ -1,50 +1,26 @@
-<div align="center">
-    <a href='https://compio.rs'>
-        <img height="150" src="https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-with-text.svg">
-    </a>
-</div>
+# compio-dst-macros
 
----
+**An interim fork of [`compio-macros`](https://crates.io/crates/compio-macros) 0.2.2. It is not for general use.**
 
-# compio-macros
+This crate is [compio](https://github.com/compio-rs/compio)'s `compio-macros` 0.2.2, changed so
+that its attributes also work with the `compio-dst-*` crates: the interim fork of compio with the
+hooks that deterministic simulation testing needs. It exists so that
+[compio-sim](https://github.com/mattisonchao/compio-sim) and the projects that test with it can
+depend on crates.io instead of git, while the hooks are proposed upstream in
+[compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217). It will stop being
+published once they are released in compio.
 
-[![MIT licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/compio-rs/compio/blob/master/LICENSE)
-[![crates.io](https://img.shields.io/crates/v/compio-macros)](https://crates.io/crates/compio-macros)
-[![docs.rs](https://img.shields.io/badge/docs.rs-compio--macros-latest)](https://docs.rs/compio-macros)
-[![Check](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml)
-[![Test](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml)
+Use `compio-macros` from crates.io instead. This crate is only meant to be pulled in by a
+simulation build (`--cfg compio_sim`) of code tested with compio-sim, through `compio-dst`.
 
-Procedural macros for compio.
+The only change: besides `compio-runtime`, `compio-driver` and `compio`, `#[compio::main]` and
+`#[compio::test]` also find `compio-dst-runtime`, `compio-dst-driver` and `compio-dst`. The
+library keeps its upstream name, `compio_macros`. Do not depend on both `compio-macros` and
+`compio-dst-macros` from one crate.
 
-This crate provides convenience macros for working with the compio runtime, making it easier to write async applications.
+Source: [`dst-publish-v0.20.0-beta.2`](https://github.com/mattisonchao/compio/tree/dst-publish-v0.20.0-beta.2)
+of the fork [mattisonchao/compio](https://github.com/mattisonchao/compio).
 
-## Macros
+## License
 
-- `#[compio::main]` - Marks an async function as the entry point, setting up the compio runtime
-- `#[compio::test]` - Marks an async function as a test, running it on a compio runtime
-
-## Usage
-
-Both `main` and `test` are re-exported in `compio` crate when `macros` feature is enabled:
-
-```bash
-cargo add compio --features macros
-```
-
-Example:
-
-```rust
-#[compio::main]
-async fn main() {
-    println!("Hello from compio!");
-}
-```
-
-You can customize the runtime through params:
-
-```rust
-#[compio::main(event_interval = 4, with_proactor(capacity = 16))]
-async fn main() {
-    println!("Hello from compio!");
-}
-```
+MIT, as compio. See [LICENSE](LICENSE): Copyright (c) 2023 Berrysoft.

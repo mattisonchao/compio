@@ -1,29 +1,23 @@
-<div align="center">
-    <a href='https://compio.rs'>
-        <img height="150" src="https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-with-text.svg">
-    </a>
-</div>
+# compio-dst-driver
 
----
+**An interim fork of [`compio-driver`](https://crates.io/crates/compio-driver) 0.13.0-beta.2. It is not for general use.**
 
-# compio-driver
+This crate is [compio](https://github.com/compio-rs/compio)'s `compio-driver` 0.13.0-beta.2 with the hooks that
+deterministic simulation testing needs. It exists so that
+[compio-sim](https://github.com/mattisonchao/compio-sim) and the projects that test with it can
+depend on crates.io instead of git, while the hooks are proposed upstream in
+[compio-rs/compio#1217](https://github.com/compio-rs/compio/issues/1217). It will stop being
+published once they are released in compio.
 
-[![MIT licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/compio-rs/compio/blob/master/LICENSE)
-[![crates.io](https://img.shields.io/crates/v/compio-driver)](https://crates.io/crates/compio-driver)
-[![docs.rs](https://img.shields.io/badge/docs.rs-compio--driver-latest)](https://docs.rs/compio-driver)
-[![Check](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_check.yml)
-[![Test](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml/badge.svg)](https://github.com/compio-rs/compio/actions/workflows/ci_test.yml)
+Use `compio-driver` from crates.io instead. This crate is only meant to be pulled in by a simulation build
+(`--cfg compio_sim`) of code tested with compio-sim.
 
-Low-level driver for compio.
+The library keeps its upstream name, `compio_driver`, so code written against `compio-driver` builds against this
+crate unchanged. Do not depend on both `compio-driver` and `compio-dst-driver` from one crate.
 
-This crate provides the platform-specific driver (`Proactor`) of compio. It abstracts over different OS backends:
+Source: [`dst-publish-v0.20.0-beta.2`](https://github.com/mattisonchao/compio/tree/dst-publish-v0.20.0-beta.2)
+of the fork [mattisonchao/compio](https://github.com/mattisonchao/compio).
 
-- **Windows**: IOCP (IO Completion Ports)
-- **Linux**: io_uring (with optional polling fallback)
-- **Other Unix platforms**: polling
+## License
 
-The driver manages the submission and completion of IO operations, providing a unified interface regardless of the underlying platform mechanism.
-
-## Usage
-
-This crate is typically used indirectly through compio runtime, but you can also use it directly for low-level control over the IO driver. See examples in compio crate.
+MIT, as compio. See [LICENSE](LICENSE): Copyright (c) 2023 Berrysoft.
