@@ -410,7 +410,7 @@ impl Executor {
     /// Check if there's still scheduled task that needs to be ran.
     #[doc(hidden)]
     pub fn has_task(&self) -> bool {
-        self.doomed.get() || self.queue().hot_head().is_some()
+        self.doomed.get() || self.queue().has_hot()
     }
 
     /// Returns the number of alive tasks in the executor.

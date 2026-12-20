@@ -735,3 +735,19 @@ fn test_scheduler_with_cross_thread_wake() {
         .count();
     assert_eq!(scheduled, 2);
 }
+
+#[test]
+fn test_has_task_with_a_scheduler() {
+    setup_log();
+
+    let exe = Executor::with_config(ExecutorConfig {
+        scheduler: Some(SchedulerFactory::new(|| Box::new(Lifo::default()))),
+        ..Default::default()
+    });
+    assert!(!exe.has_task());
+    let task = exe.spawn(async {});
+    assert!(exe.has_task());
+    exe.tick();
+    assert!(task.is_finished());
+    assert!(!exe.has_task());
+}
