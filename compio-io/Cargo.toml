@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-io"
-version = "0.10.1-dst.2"
+version = "0.10.1-dst.3"
 description = "Interim fork of compio-io with simulation hooks, pending upstream; not for general use. IO traits for completion based async IO"
 categories = ["asynchronous"]
 keywords = ["async", "io"]
