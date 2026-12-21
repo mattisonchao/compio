@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-executor"
-version = "0.1.4-dst.3"
+version = "0.1.4-dst.4"
 description = "Interim fork of compio-executor with simulation hooks, pending upstream; not for general use. Executor for compio"
 categories = ["asynchronous"]
 keywords = ["async", "executor"]
