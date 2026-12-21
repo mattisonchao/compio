@@ -62,3 +62,29 @@ fn panic_clears_spawned_tasks() {
         "pending task was not dropped before the panic resumed"
     );
 }
+
+#[test]
+fn unobserved_panics_reach_the_handler() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let runtime = compio_runtime::RuntimeBuilder::new()
+        .on_unobserved_panic(compio_runtime::PanicHandler::new(move |_, panic| {
+            let msg = panic.downcast_ref::<&str>().copied().unwrap_or("?");
+            sink.lock().unwrap().push(msg.to_string());
+        }))
+        .build()
+        .unwrap();
+
+    runtime.block_on(async {
+        compio_runtime::spawn(async { panic!("detached") }).detach();
+        let awaited = compio_runtime::spawn(async { panic!("awaited") }).await;
+        assert!(matches!(
+            awaited,
+            Err(compio_runtime::JoinError::Panicked(_))
+        ));
+        sleep(Duration::from_millis(10)).await;
+    });
+    drop(runtime);
+
+    assert_eq!(*seen.lock().unwrap(), ["detached"]);
+}

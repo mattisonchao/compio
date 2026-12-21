@@ -13,7 +13,7 @@ use compio_log::{debug, instrument, trace};
 use compio_send_wrapper::SendWrapper;
 
 use crate::{
-    AtomicPtr, PanicResult, Shared, UnsafeCell,
+    AtomicPtr, PanicHandler, PanicResult, Shared, TaskKey, UnsafeCell,
     console::{SpawnMeta, TaskSpan, WakerOp},
     queue::TaskId,
     task::{
@@ -63,6 +63,8 @@ struct Header {
     waker: UnsafeCell<MaybeUninit<Waker>>,
     /// Zero-sized unless the `console` feature is enabled.
     span: TaskSpan,
+    /// Dropped by `dealloc`, so that the allocation needs no drop glue.
+    on_panic: ManuallyDrop<Option<PanicHandler>>,
 }
 
 union FutureState<F: Future> {
@@ -145,15 +147,31 @@ impl<F: Future + 'static> TaskAlloc<F> {
 
         let future_cell = Self::future_cell(header);
 
-        future_cell.with_mut(|fut_ptr| {
-            crate::panic_guard!();
-
-            if has_result {
-                unsafe { drop_in_place::<PanicResult<F::Output>>(fut_ptr as _) };
-            } else {
+        if !has_result {
+            future_cell.with_mut(|fut_ptr| {
+                crate::panic_guard!();
                 unsafe { drop_in_place::<F>(fut_ptr as _) };
+            });
+            return;
+        }
+
+        // SAFETY: The caller guarantees that we're in the `result` state, and
+        // nothing reads the result after this.
+        let res = future_cell
+            .with_mut(|fut_ptr| unsafe { ptr::read(fut_ptr as *const PanicResult<F::Output>) });
+        crate::panic_guard!();
+        match res {
+            Ok(output) => drop(output),
+            // Nobody took the result, so nobody saw the panic.
+            Err(panic) => {
+                // SAFETY: The header lives as long as the allocation.
+                let header = unsafe { header.as_ref() };
+                match &*header.on_panic {
+                    Some(handler) => handler.call(TaskKey::from(header.id), panic),
+                    None => drop(panic),
+                }
             }
-        });
+        }
     }
 
     unsafe fn dealloc(header: NonNull<Header>) {
@@ -165,7 +183,10 @@ impl<F: Future + 'static> TaskAlloc<F> {
         // SAFETY: The caller guarantees that the pointer is valid and properly aligned
         // for `TaskAlloc<F>`, and that no other reference to the allocation
         // exists.
-        drop(unsafe { Box::from_raw(header.as_ptr().cast::<TaskAlloc<F>>()) });
+        let mut alloc = unsafe { Box::from_raw(header.as_ptr().cast::<TaskAlloc<F>>()) };
+        // SAFETY: The handler is only dropped here, once.
+        unsafe { ManuallyDrop::drop(&mut alloc.header.on_panic) };
+        drop(alloc);
     }
 }
 
@@ -176,6 +197,7 @@ impl Task {
         tracker: SendWrapper<()>,
         future: F,
         meta: SpawnMeta,
+        on_panic: Option<PanicHandler>,
     ) -> [Task; N] {
         let alloc = Box::new(TaskAlloc {
             header: Header {
@@ -186,6 +208,7 @@ impl Task {
                 shared: AtomicPtr::new(shared.as_ptr()),
                 waker: UnsafeCell::new(MaybeUninit::uninit()),
                 span: TaskSpan::new::<F>(meta),
+                on_panic: ManuallyDrop::new(on_panic),
             },
             future: UnsafeCell::new(FutureState {
                 future: ManuallyDrop::new(future),

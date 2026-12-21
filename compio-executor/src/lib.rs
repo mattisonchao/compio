@@ -11,7 +11,7 @@
     html_favicon_url = "https://github.com/compio-rs/compio-logo/raw/refs/heads/master/generated/colored-bold.svg"
 )]
 
-use std::{any::Any, cell::Cell, fmt::Debug, ptr::NonNull, task::Waker};
+use std::{any::Any, cell::Cell, fmt::Debug, ptr::NonNull, sync::Arc, task::Waker};
 
 use crate::{
     queue::{TaskId, TaskQueue},
@@ -128,6 +128,53 @@ pub struct ExecutorConfig {
     ///
     /// The factory is called once, when the executor is created.
     pub scheduler: Option<SchedulerFactory>,
+
+    /// Called with the panic of a task that nobody observed. Defaults to
+    /// `None`, which drops such panics silently.
+    ///
+    /// See [`PanicHandler`] for when it is called.
+    pub on_unobserved_panic: Option<PanicHandler>,
+}
+
+/// Receives the panic of a task whose result was dropped unread.
+///
+/// A task that panics stores the panic as its result, for its [`JoinHandle`]
+/// to return as [`JoinError::Panicked`]. When nobody takes that result, the
+/// handler is called once, with the key of the task and the panic payload:
+///
+/// - when the task panics, if its handle was [detached](JoinHandle::detach)
+///   or dropped before, on the thread of the executor;
+/// - when its handle is dropped without being awaited, if the task panicked
+///   before, on the thread that drops the handle.
+///
+/// It is not called for a panic that was observed, by awaiting the handle
+/// or with [`JoinHandle::cancel`], nor for a result dropped while the thread
+/// is already panicking, which is leaked instead.
+///
+/// The handler is called while no state of the executor is borrowed. It must
+/// not panic, which aborts the process, and should return quickly: record
+/// the payload, and act on it later.
+///
+/// Only tasks spawned after the executor is created with it carry it; with
+/// none, tasks carry nothing.
+#[derive(Clone)]
+pub struct PanicHandler(Arc<dyn Fn(TaskKey, Box<dyn Any + Send>) + Send + Sync>);
+
+impl PanicHandler {
+    /// Creates a handler that calls `f`.
+    pub fn new(f: impl Fn(TaskKey, Box<dyn Any + Send>) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub(crate) fn call(&self, key: TaskKey, panic: Panic) {
+        (self.0)(key, panic)
+    }
+}
+
+impl Debug for PanicHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PanicHandler").finish_non_exhaustive()
+    }
 }
 
 impl Default for ExecutorConfig {
@@ -138,6 +185,7 @@ impl Default for ExecutorConfig {
             max_interval: 61,
             waker: None,
             scheduler: None,
+            on_unobserved_panic: None,
         }
     }
 }
@@ -188,6 +236,7 @@ impl Executor {
             queue: SendWrapper::new(TaskQueue::new(
                 config.local_queue_size,
                 config.scheduler.as_ref().map(SchedulerFactory::build),
+                config.on_unobserved_panic.clone(),
             )),
         }));
 

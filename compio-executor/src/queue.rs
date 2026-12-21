@@ -4,7 +4,8 @@ use compio_send_wrapper::SendWrapper;
 use slotmap::new_key_type;
 
 use crate::{
-    Runnable, Scheduler, Shared, TaskTag, console::SpawnMeta, task::Task, util::assert_not_impl,
+    PanicHandler, Runnable, Scheduler, Shared, TaskTag, console::SpawnMeta, task::Task,
+    util::assert_not_impl,
 };
 
 new_key_type! { pub struct TaskId; }
@@ -18,6 +19,8 @@ use crate::UnsafeCell;
 /// [`Scheduler`], runnable tasks are handed to it instead of the hot queue.
 pub struct TaskQueue {
     inner: UnsafeCell<Inner>,
+    // Given to every task, for its panic if nobody takes it.
+    on_panic: Option<PanicHandler>,
 }
 
 assert_not_impl!(TaskQueue, Send);
@@ -79,9 +82,14 @@ const HOT: QueueMarker = true;
 const COLD: QueueMarker = false;
 
 impl TaskQueue {
-    pub fn new(size: usize, scheduler: Option<Box<dyn Scheduler>>) -> Self {
+    pub fn new(
+        size: usize,
+        scheduler: Option<Box<dyn Scheduler>>,
+        on_panic: Option<PanicHandler>,
+    ) -> Self {
         Self {
             inner: UnsafeCell::new(Inner::new(size, scheduler)),
+            on_panic,
         }
     }
 
@@ -188,7 +196,14 @@ impl TaskQueue {
             self.with_inner(|inner| {
                 let mut ret = None;
                 let key = inner.map.insert_with_key(|key| {
-                    let [ptr, r] = Task::new::<F, 2>(key, shared, tracker, future, meta);
+                    let [ptr, r] = Task::new::<F, 2>(
+                        key,
+                        shared,
+                        tracker,
+                        future,
+                        meta,
+                        self.on_panic.clone(),
+                    );
                     ret = Some(r);
                     Item {
                         prev: None,

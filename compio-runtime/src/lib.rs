@@ -51,8 +51,8 @@ use compio_driver::{AsRawFd, DriverType, OpCode, Proactor, ProactorBuilder, RawF
 pub use compio_driver::{BufferPool, ErrorExt};
 use compio_executor::{Executor, ExecutorConfig};
 pub use compio_executor::{
-    JoinError, JoinHandle, ResumeUnwind, Runnable, Scheduler, SchedulerFactory, SpawnMeta, TaskKey,
-    TaskTag, console,
+    JoinError, JoinHandle, PanicHandler, ResumeUnwind, Runnable, Scheduler, SchedulerFactory,
+    SpawnMeta, TaskKey, TaskTag, console,
 };
 use compio_log::{debug, instrument};
 
@@ -506,6 +506,7 @@ pub struct RuntimeBuilder {
     #[cfg(feature = "time")]
     clock: Option<time::ClockHandle>,
     scheduler: Option<SchedulerFactory>,
+    on_unobserved_panic: Option<PanicHandler>,
 }
 
 impl Default for RuntimeBuilder {
@@ -526,6 +527,7 @@ impl RuntimeBuilder {
             #[cfg(feature = "time")]
             clock: None,
             scheduler: None,
+            on_unobserved_panic: None,
         }
     }
 
@@ -585,6 +587,17 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Sets the handler called with the panic of a spawned task whose result
+    /// was dropped unread: its [`JoinHandle`] was detached, or dropped without
+    /// being awaited. A panic returned by an awaited handle is not reported.
+    ///
+    /// See [`PanicHandler`] for when it is called. By default such panics are
+    /// dropped silently.
+    pub fn on_unobserved_panic(&mut self, handler: PanicHandler) -> &mut Self {
+        self.on_unobserved_panic = Some(handler);
+        self
+    }
+
     /// Build [`Runtime`].
     pub fn build(&self) -> io::Result<Runtime> {
         let RuntimeBuilder {
@@ -596,6 +609,7 @@ impl RuntimeBuilder {
             #[cfg(feature = "time")]
             clock,
             scheduler,
+            on_unobserved_panic,
         } = self;
 
         if !thread_affinity.is_empty() {
@@ -608,6 +622,7 @@ impl RuntimeBuilder {
             local_queue_size: *local_queue_size,
             waker: Some(driver.waker()),
             scheduler: scheduler.clone(),
+            on_unobserved_panic: on_unobserved_panic.clone(),
         });
         Ok(Runtime {
             executor: Rc::new(executor),
