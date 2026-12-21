@@ -349,6 +349,12 @@ impl Executor {
             // The shared pointer is kept valid until the Executor is dropped,
             // to avoid use-after-free issues with concurrent wakers.
             unsafe { task.drop() };
+            // A waker on another thread may still be scheduling this task and
+            // reading `Shared`. Once removed, the task is no longer in the
+            // queue for `Executor::drop` to wait on, so wait here: `drop`
+            // marked it cancelled, so later wakes return before they load
+            // `Shared`.
+            task.wait_for_scheduling();
             queue.remove(id);
         } else if let Some(task) = queue.reset(id, task) {
             // The task was killed while it was being polled.
@@ -384,6 +390,9 @@ impl Executor {
         // SAFETY: The task has been removed from the queue, so this is the
         // only time the executor finalizes it.
         unsafe { task.kill() };
+        // As in `poll`, the task has left the queue, so wait for wakes that
+        // are still scheduling it.
+        task.wait_for_scheduling();
         self.reaping.set(reaping);
     }
 

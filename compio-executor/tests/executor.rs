@@ -751,3 +751,138 @@ fn test_has_task_with_a_scheduler() {
     assert!(task.is_finished());
     assert!(!exe.has_task());
 }
+
+mod remote_wake {
+    use std::{
+        pin::pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        task::{Context, Poll, Wake, Waker},
+        thread,
+        time::Duration,
+    };
+
+    use compio_executor::{Executor, ExecutorConfig, JoinError, JoinHandle, TaskTag};
+
+    #[derive(Default)]
+    struct Flags {
+        /// A wake has entered the driver waker.
+        entered: AtomicBool,
+        /// The driver waker was dropped, with the executor.
+        dropped: AtomicBool,
+        /// The driver waker was dropped while a wake was still inside it.
+        dropped_during_wake: AtomicBool,
+    }
+
+    /// The driver waker of an executor. A wake stays inside it for a while,
+    /// as it would inside a syscall, while `Remote::schedule` still holds the
+    /// executor's shared state.
+    struct SlowDriver {
+        flags: Arc<Flags>,
+        /// Wakes on the executor's own thread return at once.
+        owner: thread::ThreadId,
+    }
+
+    impl Wake for SlowDriver {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            if thread::current().id() == self.owner {
+                return;
+            }
+            let flags = self.flags.clone();
+            flags.entered.store(true, Ordering::Release);
+            thread::sleep(Duration::from_millis(5));
+            if flags.dropped.load(Ordering::Acquire) {
+                flags.dropped_during_wake.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    impl Drop for SlowDriver {
+        fn drop(&mut self) {
+            self.flags.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    /// Wake a pending task from another thread, let `finish` end the task on
+    /// the executor's thread, then drop the executor before joining the
+    /// waking thread. Dropping the executor frees the state the wake reads,
+    /// so it has to wait for the wake to leave, even though the task is no
+    /// longer in its queue.
+    fn drop_during_remote_wake(finish: impl Fn(&Executor, &mut JoinHandle<()>, &Flags)) {
+        super::setup_log();
+        for _ in 0..20 {
+            let flags = Arc::new(Flags::default());
+            let exe = Executor::with_config(ExecutorConfig {
+                waker: Some(Waker::from(Arc::new(SlowDriver {
+                    flags: flags.clone(),
+                    owner: thread::current().id(),
+                }))),
+                ..Default::default()
+            });
+            let ready = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = mpsc::channel::<Waker>();
+            let mut handle = exe.with_tag(TaskTag(1), || {
+                exe.spawn({
+                    let ready = ready.clone();
+                    std::future::poll_fn(move |cx| {
+                        if ready.load(Ordering::Acquire) {
+                            Poll::Ready(())
+                        } else {
+                            tx.send(cx.waker().clone()).unwrap();
+                            Poll::Pending
+                        }
+                    })
+                })
+            });
+            exe.tick();
+            let waker = rx.recv().unwrap();
+            let waking = thread::spawn(move || {
+                ready.store(true, Ordering::Release);
+                waker.wake();
+            });
+            finish(&exe, &mut handle, &flags);
+            drop(exe);
+            waking.join().unwrap();
+            assert!(flags.dropped.load(Ordering::Acquire));
+            assert!(
+                !flags.dropped_during_wake.load(Ordering::Acquire),
+                "the executor was dropped while a remote wake was using it"
+            );
+        }
+    }
+
+    /// The woken task completes.
+    #[test]
+    fn drop_waits_for_remote_wake_of_completed_task() {
+        drop_during_remote_wake(|exe, handle, _| {
+            let cx = &mut Context::from_waker(Waker::noop());
+            while pin!(&mut *handle).poll(cx).is_pending() {
+                exe.tick();
+            }
+        });
+    }
+
+    /// The woken task is cancelled with its tag.
+    #[test]
+    fn drop_waits_for_remote_wake_of_cancelled_task() {
+        drop_during_remote_wake(|exe, handle, flags| {
+            while !flags.entered.load(Ordering::Acquire) {
+                thread::yield_now();
+            }
+            assert_eq!(exe.cancel_tagged(TaskTag(1)), 1);
+            exe.tick();
+            let cx = &mut Context::from_waker(Waker::noop());
+            assert!(matches!(
+                pin!(&mut *handle).poll(cx),
+                Poll::Ready(Err(JoinError::Cancelled))
+            ));
+        });
+    }
+}
