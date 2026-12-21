@@ -793,14 +793,21 @@ pub fn dir_of(fd: RawFd) -> io::Result<Option<SimHandle>> {
     current_or_err()?.dir(fd)
 }
 
-/// Connect a socket without waiting, as a non-blocking `connect(2)` does for
-/// a datagram socket. A world that cannot connect immediately gets the
-/// attempt cancelled, and the call fails with
-/// [`WouldBlock`](io::ErrorKind::WouldBlock).
+/// Connect a socket without waiting, as a non-blocking `connect(2)` does.
+///
+/// A world that cannot connect immediately, as for a stream socket whose
+/// handshake takes time, keeps connecting: the call fails with `EINPROGRESS`
+/// and the attempt is never cancelled. Its outcome is read later, as from
+/// the kernel: by a new connect, `SO_ERROR` or the peer address.
 pub fn connect_now(fd: RawFd, addr: &SockAddr) -> io::Result<()> {
     let ctx = current_or_err()?;
     let h = ctx.handle(fd)?;
-    ctx.call_now(|w, cx| w.connect(cx, h, addr))
+    let id = ctx.next_op_id();
+    let mut cx = OpCx::new(id, Waker::noop());
+    match ctx.world.connect(&mut cx, h, addr) {
+        Poll::Ready(res) => res,
+        Poll::Pending => Err(io::Error::from_raw_os_error(libc::EINPROGRESS)),
+    }
 }
 
 /// Create a socket without a driver op, as `socket(2)` does, and return its

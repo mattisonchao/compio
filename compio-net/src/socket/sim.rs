@@ -86,8 +86,8 @@ impl SimSocket<'_> {
         sim::with_world(|w| w.peer_addr(h))
     }
 
-    /// See [`Socket2::connect`]. The world must connect without waiting, as
-    /// for a datagram socket.
+    /// See [`Socket2::connect`]. A connect the world cannot finish at once, as
+    /// for a stream socket, fails with `EINPROGRESS` and goes on in the world.
     pub fn connect(&self, addr: &SockAddr) -> io::Result<()> {
         sim::connect_now(self.fd(), addr)
     }
