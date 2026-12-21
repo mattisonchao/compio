@@ -531,6 +531,14 @@ impl Entry {
         self.key.borrow().extra_mut().set_flags(self.flags());
         self.key.set_result(self.result);
     }
+
+    /// Complete the op like [`notify`](Self::notify), but without waking its
+    /// future: the driver is being dropped.
+    #[cfg(io_uring)]
+    pub(crate) fn complete(self) {
+        self.key.borrow().extra_mut().set_flags(self.flags());
+        drop(self.key.complete(self.result));
+    }
 }
 
 #[derive(Debug, Clone)]

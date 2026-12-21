@@ -304,15 +304,21 @@ impl ErasedKey {
 
     /// Complete the op and wake up the future if a waker is set.
     pub(crate) fn set_result(&self, res: io::Result<usize>) {
+        if let Some(w) = self.complete(res) {
+            w.wake();
+        }
+    }
+
+    /// Complete the op, and return the waker of the future if one is set.
+    pub(crate) fn complete(&self, res: io::Result<usize>) -> Option<Waker> {
         let mut this = self.borrow();
         {
             let RawOp { extra, carrier, .. } = &mut *this;
             unsafe { crate::sys::Carry::set_result(carrier, &res, extra) };
         }
-        if let PushEntry::Pending(Some(w)) =
-            std::mem::replace(&mut this.result, PushEntry::Ready(res))
-        {
-            w.wake();
+        match std::mem::replace(&mut this.result, PushEntry::Ready(res)) {
+            PushEntry::Pending(w) => w,
+            PushEntry::Ready(_) => None,
         }
     }
 

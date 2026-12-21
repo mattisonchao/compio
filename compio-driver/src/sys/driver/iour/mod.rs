@@ -491,15 +491,29 @@ impl AsRawFd for Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        // Drain completed CQEs first to avoid double-free.
+        // Drain completed CQEs first to avoid double-free. Their ops still
+        // get the results, though nobody receives them any more, so that an
+        // op owns what the kernel created for it, such as an accepted socket,
+        // and closes it when dropped.
         let mut cqueue = self.inner.completion();
         cqueue.sync();
         for entry in cqueue {
             match entry.user_data() {
                 Self::CANCEL | Self::NOTIFY => {}
+                key if more(entry.flags()) => {
+                    // The op stays in flight; it is freed below.
+                    let key = unsafe { BorrowedKey::from_raw(key as _) };
+                    let mut extra: crate::sys::Extra = IourExtra::new().into();
+                    extra.set_flags(entry.flags());
+                    unsafe {
+                        key.borrow()
+                            .carrier
+                            .push_multishot(create_result(entry.result()), extra);
+                    }
+                }
                 key => {
                     self.in_flight.remove(&(key as usize));
-                    drop(unsafe { ErasedKey::from_raw(key as _) });
+                    create_entry(entry).complete();
                 }
             }
         }
