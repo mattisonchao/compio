@@ -616,6 +616,14 @@ impl Driver {
             warn!("terminal CQE for an op not in flight; leaking its key");
             drop(op);
             let _ = key.into_raw();
+        } else {
+            // Nobody receives the result, but the op still takes it, so that
+            // it owns what the kernel created for it, such as an accepted
+            // socket, and releases it when dropped.
+            extra.set_flags(entry.flags());
+            #[cfg(feature = "io-uring-cqe32")]
+            extra.set_big_cqe(*entry.big_cqe());
+            op.apply_result(&create_result(entry.result()));
         }
     }
 

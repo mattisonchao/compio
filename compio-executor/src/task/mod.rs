@@ -414,7 +414,10 @@ impl Task {
     }
 
     /// Wait for wakers to finish scheduling, if any. This is necessary for
-    /// `Executor` to drop `Shared` since scheduling requires it.
+    /// `Executor` to drop `Shared` since scheduling requires it. It must
+    /// follow `Task::drop` or `Task::kill`, which stop new wakes from loading
+    /// `Shared`. The executor calls it for every task it finalizes: those it
+    /// clears when it is dropped, and those it removes from its queue.
     pub(crate) fn wait_for_scheduling(&self) {
         let header = self.header();
 
