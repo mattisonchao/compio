@@ -18,7 +18,14 @@
 //! numbers. For each handle the driver gives the program a placeholder fd,
 //! which is safe to drop like any other fd. When the program closes it, by an
 //! explicit close operation or by dropping it, the driver calls
-//! [`SimWorld::close`].
+//! [`SimWorld::close`]. A handle may have several placeholders (see
+//! [`new_fd`] and [`share_fd`]); the world hears of the close once the last
+//! of them is closed.
+//!
+//! A dropped placeholder is found when the driver next polls: by default it
+//! checks every placeholder then. A simulator that interposes `close(2)` can
+//! [report](report_close) each close instead and let the driver
+//! [check only after one](SimContext::closes_are_reported).
 //!
 //! # Buffers
 //!
@@ -34,6 +41,7 @@ use std::{
     net::{Shutdown, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     task::{Poll, Waker},
     time::Duration,
 };
@@ -612,6 +620,22 @@ impl SimContext {
         self.0.world.clone()
     }
 
+    /// Look for closed placeholders only after a close was reported with
+    /// [`report_close`], instead of checking every placeholder on every
+    /// driver poll.
+    ///
+    /// A placeholder closed with no report is then not noticed until a later
+    /// report, so the caller must report every close of an fd that may be a
+    /// placeholder, including one that `dup2` or `dup3` closes. Closes are
+    /// still noticed at the first driver poll after their report, in handle
+    /// order, exactly as without this call.
+    pub fn closes_are_reported(&self) {
+        let mut fds = self.0.fds.borrow_mut();
+        fds.closes_reported = true;
+        // Check once at the next poll, for anything closed before this call.
+        fds.seen = None;
+    }
+
     /// Make this the current context of the thread until the guard drops,
     /// which restores the previous one. Contexts may nest.
     ///
@@ -687,6 +711,80 @@ pub fn with_world<R>(f: impl FnOnce(&dyn SimWorld) -> io::Result<R>) -> io::Resu
 /// Fails with `EBADF` for an fd the simulation did not create.
 pub fn handle_of(fd: RawFd) -> io::Result<SimHandle> {
     current_or_err()?.handle(fd)
+}
+
+thread_local! {
+    // Closes reported on this thread, while a context was entered.
+    static CLOSES: Cell<u64> = const { Cell::new(0) };
+}
+
+// Closes reported on threads with no context entered: any context may own
+// the fd, so every context looks.
+static FOREIGN_CLOSES: AtomicU64 = AtomicU64::new(0);
+
+/// The close count a context compares against to see whether a close was
+/// reported since its last check.
+fn closes_reported() -> (u64, u64) {
+    (
+        CLOSES.with(Cell::get),
+        FOREIGN_CLOSES.load(Ordering::Acquire),
+    )
+}
+
+/// Report that an fd which may be a placeholder was just closed, for a
+/// context that [expects reports](SimContext::closes_are_reported).
+///
+/// Call it after the fd is closed, from the thread that closed it. It does
+/// nothing else, so reporting an fd that is no placeholder only costs one
+/// extra check at the next driver poll.
+///
+/// It never panics, so a libc hook may call it at any time, even while the
+/// thread is torn down.
+pub fn report_close() {
+    // A context that is being entered or left counts as none: a context
+    // on another thread may own the fd.
+    let local = CONTEXT
+        .try_with(|slot| slot.try_borrow().is_ok_and(|slot| slot.is_some()))
+        .unwrap_or(false)
+        && CLOSES
+            .try_with(|count| count.set(count.get().wrapping_add(1)))
+            .is_ok();
+    if !local {
+        FOREIGN_CLOSES.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Make a placeholder fd for `handle`, an object the world already made, as
+/// the driver does for the result of an op: the same kind of fd, closed by
+/// dropping it, and reported to [`SimWorld::close`] once it and every other
+/// placeholder of `handle` are closed.
+///
+/// This lets code outside a driver op hand a world object to the program,
+/// for example a connection that a blocking `accept(2)` took from the
+/// world. If the fd cannot be made and `handle` has no other placeholder,
+/// the world is told to close `handle`.
+pub fn new_fd(handle: SimHandle) -> io::Result<OwnedFd> {
+    current_or_err()?.new_fd(handle)
+}
+
+/// Record `new` as another placeholder of the handle behind placeholder `fd`,
+/// after the caller made `new` with `dup(2)`, `dup2`, `dup3` or
+/// `fcntl(F_DUPFD)` of `fd`.
+///
+/// The handle stays open in the world until every placeholder of it is
+/// closed. A placeholder that `new` replaced (with `dup2` onto it) is
+/// reported closed at the next driver poll. Fails with `EBADF` if `fd` is
+/// not a placeholder; `new == fd` changes nothing.
+pub fn share_fd(fd: RawFd, new: RawFd) -> io::Result<()> {
+    current_or_err()?.share_fd(fd, new)
+}
+
+/// Whether the handle behind placeholder `fd` has another placeholder that is
+/// still open. A simulator closing `fd` uses it to tell the last close of a
+/// socket, which frees its address, from the close of a duplicate. Fails
+/// with `EBADF` if `fd` is not a placeholder.
+pub fn has_other_fds(fd: RawFd) -> io::Result<bool> {
+    current_or_err()?.has_other_fds(fd)
 }
 
 /// The directory handle behind `fd`: `None` for `AT_FDCWD`.
@@ -789,28 +887,73 @@ impl Context {
     pub(crate) fn new_fd(&self, handle: SimHandle) -> io::Result<OwnedFd> {
         // The pipe is made, and dropped on failure, before the table is
         // borrowed: closing an fd may call back into the driver.
-        let (fd, entry) = FdEntry::new(handle).inspect_err(|_| self.world.close(handle))?;
+        let made = FdEntry::new(handle);
+        let (fd, entry) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                if self.fds.borrow().fds_of(handle) == 0 {
+                    self.world.close(handle);
+                }
+                return Err(e);
+            }
+        };
         self.fds.borrow_mut().insert(fd.as_raw_fd(), entry);
         Ok(fd)
     }
 
+    /// Record `new`, a duplicate the caller made of placeholder `fd`.
+    pub(crate) fn share_fd(&self, fd: RawFd, new: RawFd) -> io::Result<()> {
+        if new == fd {
+            return self.handle(fd).map(drop);
+        }
+        let mut fds = self.fds.borrow_mut();
+        let entry = fds
+            .entries
+            .get(&fd)
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
+        let entry = FdEntry {
+            handle: entry.handle,
+            pipe: entry.pipe,
+            watch: entry.watch.clone(),
+        };
+        fds.insert(new, entry);
+        Ok(())
+    }
+
+    /// Whether the handle behind placeholder `fd` has another open
+    /// placeholder.
+    pub(crate) fn has_other_fds(&self, fd: RawFd) -> io::Result<bool> {
+        let ebadf = || io::Error::from_raw_os_error(libc::EBADF);
+        let fds = self.fds.try_borrow().map_err(|_| ebadf())?;
+        let handle = fds.entries.get(&fd).ok_or_else(ebadf)?.handle;
+        if fds.fds_of(handle) < 2 {
+            return Ok(false);
+        }
+        Ok(fds.entries.iter().any(|(&raw, entry)| {
+            raw != fd && entry.handle == handle && pipe_of(raw) == Some(entry.pipe)
+        }))
+    }
+
     /// Close a placeholder fd explicitly.
     pub(crate) fn close_fd(&self, fd: OwnedFd) {
-        let entry = self.fds.borrow_mut().entries.remove(&fd.as_raw_fd());
-        if let Some(entry) = entry {
-            self.world.close(entry.handle);
+        let last = self.fds.borrow_mut().remove(fd.as_raw_fd());
+        if let Some(handle) = last {
+            self.world.close(handle);
         }
         drop(fd);
     }
 
-    /// Report the placeholders the program dropped, in handle order.
+    /// Report the handles whose placeholders the program all dropped, in
+    /// handle order.
     pub(crate) fn reap(&self) -> io::Result<()> {
         // The entries are dropped, closing their pipes' write ends, only
         // after the table is released: closing an fd may call back into the
         // driver.
-        let closed = self.fds.borrow_mut().reap();
-        for entry in &closed {
-            self.world.close(entry.handle);
+        let Some((closed, handles)) = self.fds.borrow_mut().reap() else {
+            return Ok(());
+        };
+        for handle in handles {
+            self.world.close(handle);
         }
         drop(closed);
         Ok(())
@@ -825,9 +968,10 @@ struct FdEntry {
     handle: SimHandle,
     // The pipe behind the placeholder (device and inode).
     pipe: (libc::dev_t, libc::ino_t),
-    // The write end of the placeholder pipe. It keeps the pipe alive, so no
-    // other pipe can get the same inode number while the entry exists.
-    _watch: OwnedFd,
+    // The write end of the placeholder pipe, shared by the duplicates of a
+    // placeholder. It keeps the pipe alive, so no other pipe can get the
+    // same inode number while an entry for it exists.
+    watch: Rc<OwnedFd>,
 }
 
 impl FdEntry {
@@ -843,7 +987,7 @@ impl FdEntry {
         let entry = Self {
             handle,
             pipe,
-            _watch: watch,
+            watch: Rc::new(watch),
         };
         Ok((fd, entry))
     }
@@ -866,11 +1010,18 @@ struct FdTable {
     // Nothing is registered on it: it is the fd the driver offers for polling.
     epoll: OwnedFd,
     entries: HashMap<RawFd, FdEntry>,
+    // How many entries, in `entries` and `stale`, each handle has.
+    counts: HashMap<SimHandle, usize>,
     // Dropped placeholders found when their number came back, reported with
     // the next reap so that kernel fd numbering cannot change when the world
     // learns about a close. Their pipes are closed then too, outside any
     // borrow of the table.
     stale: Vec<FdEntry>,
+    // Whether closes are reported with `report_close`, so that a reap only
+    // looks at the placeholders after a report.
+    closes_reported: bool,
+    // The reported closes as of the last reap; `None` to look at the next.
+    seen: Option<(u64, u64)>,
 }
 
 impl FdTable {
@@ -881,12 +1032,21 @@ impl FdTable {
         Ok(Self {
             epoll,
             entries: HashMap::new(),
+            counts: HashMap::new(),
             stale: Vec::new(),
+            closes_reported: false,
+            seen: None,
         })
     }
 
-    /// Record placeholder `raw`, made by [`FdEntry::new`].
+    /// How many entries `handle` has.
+    fn fds_of(&self, handle: SimHandle) -> usize {
+        self.counts.get(&handle).copied().unwrap_or(0)
+    }
+
+    /// Record placeholder `raw`, made by [`FdEntry::new`] or as a duplicate.
     fn insert(&mut self, raw: RawFd, entry: FdEntry) {
+        *self.counts.entry(entry.handle).or_insert(0) += 1;
         // The program closed the old placeholder with this number, and we have
         // not reaped it yet. It is kept for the reap, not dropped here.
         if let Some(stale) = self.entries.insert(raw, entry) {
@@ -894,14 +1054,47 @@ impl FdTable {
         }
     }
 
-    /// Take the entries whose placeholder the program closed, in handle
-    /// order. The caller drops them once it no longer borrows the table.
+    /// Forget one entry of `handle`. Returns `handle` if it was its last.
+    fn release(&mut self, handle: SimHandle) -> Option<SimHandle> {
+        let count = self
+            .counts
+            .get_mut(&handle)
+            .expect("every entry is counted");
+        *count -= 1;
+        if *count == 0 {
+            self.counts.remove(&handle);
+            Some(handle)
+        } else {
+            None
+        }
+    }
+
+    /// Remove the entry of placeholder `raw`, closed explicitly. Returns its
+    /// handle if that was its last entry.
+    fn remove(&mut self, raw: RawFd) -> Option<SimHandle> {
+        let entry = self.entries.remove(&raw)?;
+        self.release(entry.handle)
+    }
+
+    /// Take the entries whose placeholder the program closed, and the
+    /// handles left with none, in handle order. The caller drops the entries
+    /// once it no longer borrows the table. `None` if nothing can have been
+    /// closed since the last reap.
     ///
     /// A placeholder is closed once its number no longer names its pipe. This
     /// looks only at the fd numbers, never at whether the pipe is still open
     /// somewhere: a process forked on any thread holds a copy of every fd
     /// until it execs, for a time no simulation controls.
-    fn reap(&mut self) -> Vec<FdEntry> {
+    fn reap(&mut self) -> Option<(Vec<FdEntry>, Vec<SimHandle>)> {
+        if self.closes_reported {
+            let now = closes_reported();
+            if self.stale.is_empty() && self.seen == Some(now) {
+                return None;
+            }
+            // Taken before looking, so a close reported while we look is
+            // looked at again next time.
+            self.seen = Some(now);
+        }
         let mut closed = std::mem::take(&mut self.stale);
         let gone: Vec<RawFd> = self
             .entries
@@ -914,8 +1107,12 @@ impl FdTable {
                 closed.push(entry);
             }
         }
-        closed.sort_unstable_by_key(|entry| entry.handle);
-        closed
+        let mut handles: Vec<SimHandle> = closed
+            .iter()
+            .filter_map(|entry| self.release(entry.handle))
+            .collect();
+        handles.sort_unstable();
+        Some((closed, handles))
     }
 }
 
