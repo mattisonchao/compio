@@ -708,7 +708,8 @@ pub fn with_world<R>(f: impl FnOnce(&dyn SimWorld) -> io::Result<R>) -> io::Resu
 
 /// The handle behind a placeholder fd.
 ///
-/// Fails with `EBADF` for an fd the simulation did not create.
+/// Fails with `EBADF` for an fd the simulation did not create, or one the
+/// program closed, even if its number was reused before the driver noticed.
 pub fn handle_of(fd: RawFd) -> io::Result<SimHandle> {
     current_or_err()?.handle(fd)
 }
@@ -870,9 +871,8 @@ impl Context {
     /// for an fd the driver itself closes then, and none of those is a
     /// placeholder.
     pub(crate) fn handle(&self, fd: RawFd) -> io::Result<SimHandle> {
-        let ebadf = || io::Error::from_raw_os_error(libc::EBADF);
         let fds = self.fds.try_borrow().map_err(|_| ebadf())?;
-        fds.entries.get(&fd).map(|e| e.handle).ok_or_else(ebadf)
+        fds.entry(fd).map(|e| e.handle)
     }
 
     pub(crate) fn dir(&self, fd: RawFd) -> io::Result<Option<SimHandle>> {
@@ -907,10 +907,7 @@ impl Context {
             return self.handle(fd).map(drop);
         }
         let mut fds = self.fds.borrow_mut();
-        let entry = fds
-            .entries
-            .get(&fd)
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
+        let entry = fds.entry(fd)?;
         let entry = FdEntry {
             handle: entry.handle,
             pipe: entry.pipe,
@@ -923,9 +920,8 @@ impl Context {
     /// Whether the handle behind placeholder `fd` has another open
     /// placeholder.
     pub(crate) fn has_other_fds(&self, fd: RawFd) -> io::Result<bool> {
-        let ebadf = || io::Error::from_raw_os_error(libc::EBADF);
         let fds = self.fds.try_borrow().map_err(|_| ebadf())?;
-        let handle = fds.entries.get(&fd).ok_or_else(ebadf)?.handle;
+        let handle = fds.entry(fd)?.handle;
         if fds.fds_of(handle) < 2 {
             return Ok(false);
         }
@@ -962,6 +958,10 @@ impl Context {
     pub(crate) fn epoll_fd(&self) -> RawFd {
         self.fds.borrow().epoll.as_raw_fd()
     }
+}
+
+fn ebadf() -> io::Error {
+    io::Error::from_raw_os_error(libc::EBADF)
 }
 
 struct FdEntry {
@@ -1037,6 +1037,22 @@ impl FdTable {
             closes_reported: false,
             seen: None,
         })
+    }
+
+    /// The entry of placeholder `fd`, or `EBADF` if `fd` is not one.
+    ///
+    /// The entry of a placeholder the program closed stays until the next
+    /// reap, and by then its number may name another file. So an entry only
+    /// counts while its number still names its pipe, which is not looked at
+    /// when no close can have happened since the last reap.
+    fn entry(&self, fd: RawFd) -> io::Result<&FdEntry> {
+        let entry = self.entries.get(&fd).ok_or_else(ebadf)?;
+        let reaped = self.closes_reported && self.seen == Some(closes_reported());
+        if reaped || pipe_of(fd) == Some(entry.pipe) {
+            Ok(entry)
+        } else {
+            Err(ebadf())
+        }
     }
 
     /// How many entries `handle` has.
