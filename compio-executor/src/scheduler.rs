@@ -72,6 +72,20 @@ pub trait Scheduler: 'static {
     fn remove(&mut self, key: TaskKey) {
         let _ = key;
     }
+
+    /// The task `key` was spawned, at `location` when it is known (see
+    /// [`SpawnMeta::location`](crate::SpawnMeta::location)).
+    ///
+    /// Called once per task, before it is first handed to
+    /// [`schedule`](Self::schedule). Does nothing by default.
+    #[cfg(compio_sim)]
+    fn spawned(
+        &mut self,
+        key: TaskKey,
+        location: Option<&'static std::panic::Location<'static>>,
+    ) {
+        let _ = (key, location);
+    }
 }
 
 /// Builds a [`Scheduler`] for each executor created from one configuration.

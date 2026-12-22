@@ -214,6 +214,10 @@ impl TaskQueue {
                         doomed,
                     }
                 });
+                #[cfg(compio_sim)]
+                if let Some(scheduler) = &mut inner.scheduler {
+                    scheduler.spawned(key.into(), meta.location());
+                }
                 if doomed {
                     // Never polled: it waits on the cold queue to be dropped.
                     inner.link_tail::<COLD>(key);

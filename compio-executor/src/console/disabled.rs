@@ -5,8 +5,18 @@ use std::marker::PhantomData;
 /// Metadata of a spawned task, reported to the console.
 ///
 /// Zero-sized and inert unless the `console` feature is enabled.
+#[cfg(not(compio_sim))]
 #[derive(Debug, Clone, Copy)]
 pub struct SpawnMeta;
+
+/// Metadata of a spawned task, reported to the console.
+///
+/// Inert unless the `console` feature is enabled, except for the location of
+/// the spawn, which a simulation build keeps for its
+/// [`Scheduler`](crate::Scheduler).
+#[cfg(compio_sim)]
+#[derive(Debug, Clone, Copy)]
+pub struct SpawnMeta(Option<&'static std::panic::Location<'static>>);
 
 impl SpawnMeta {
     /// Capture the location of the caller.
@@ -16,9 +26,20 @@ impl SpawnMeta {
     /// that depend on it, so gating them on one of their own would attribute
     /// every task to compio itself in a build that enables only this one. The
     /// implicit argument is dead here, and mostly optimised away.
+    #[cfg(not(compio_sim))]
     #[inline(always)]
     pub fn capture() -> Self {
         Self
+    }
+
+    /// Capture the location of the caller.
+    ///
+    /// A simulation build keeps it, for [`location`](Self::location).
+    #[cfg(compio_sim)]
+    #[inline(always)]
+    #[track_caller]
+    pub fn capture() -> Self {
+        Self(Some(std::panic::Location::caller()))
     }
 
     /// Name the task, which the console displays in a column of its own.
@@ -28,9 +49,25 @@ impl SpawnMeta {
     }
 
     /// Do not report the task to the console at all.
+    #[cfg(not(compio_sim))]
     #[inline(always)]
     pub fn untracked() -> Self {
         Self
+    }
+
+    /// Do not report the task to the console at all.
+    #[cfg(compio_sim)]
+    #[inline(always)]
+    pub fn untracked() -> Self {
+        Self(None)
+    }
+
+    /// Where the task was spawned, when it is known: it is not for an
+    /// [untracked](Self::untracked) task.
+    #[cfg(compio_sim)]
+    #[inline(always)]
+    pub fn location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0
     }
 }
 

@@ -165,6 +165,14 @@ impl SpawnMeta {
         Self(None)
     }
 
+    /// Where the task was spawned, when it is known: it is not for an
+    /// [untracked](Self::untracked) task.
+    #[cfg(compio_sim)]
+    #[inline]
+    pub fn location(&self) -> Option<&'static Location<'static>> {
+        self.0.map(|it| it.loc)
+    }
+
     /// The span of the task, or a disabled span if it is not to be reported.
     ///
     /// Entering a disabled span and asking for its id are both no-ops, so

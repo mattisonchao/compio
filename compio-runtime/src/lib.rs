@@ -336,7 +336,13 @@ impl Runtime {
             BufResult(Ok(0), res)
         });
         let submit = self.submit(op);
-        self.spawn_at(submit.map(|res| res.1.into_inner()), SpawnMeta::untracked())
+        // A simulation build attributes the waiting task to the caller, so its
+        // scheduler can name it.
+        #[cfg(compio_sim)]
+        let waiter = meta;
+        #[cfg(not(compio_sim))]
+        let waiter = SpawnMeta::untracked();
+        self.spawn_at(submit.map(|res| res.1.into_inner()), waiter)
     }
 
     /// Attach a raw file descriptor/handle/socket to the runtime.
