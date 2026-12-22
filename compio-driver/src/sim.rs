@@ -1197,8 +1197,10 @@ pub(crate) struct IdHasher(u64);
 
 impl IdHasher {
     fn add(&mut self, n: u64) {
-        // An odd constant spreads consecutive keys over the high bits the
-        // table uses; the rotation mixes the words of a multi-word key.
+        // The table takes the bucket from the low bits and a tag from the top
+        // seven. Multiplying by an odd constant keeps consecutive keys apart
+        // in the low bits and carries them into the top ones; the rotation
+        // mixes the words of a multi-word key.
         self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     }
 }

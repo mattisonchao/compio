@@ -381,10 +381,12 @@ impl AsRawFd for Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        // In id order, as the world expects a deterministic order.
-        let mut ids: Vec<u64> = std::mem::take(&mut self.ops).into_keys().collect();
-        ids.sort_unstable();
-        for id in ids {
+        // In id order, each op dropped just before its cancel: dropping an op
+        // may close its fds, which the world can see.
+        let mut ops: Vec<(u64, Pending)> = std::mem::take(&mut self.ops).into_iter().collect();
+        ops.sort_unstable_by_key(|&(id, _)| id);
+        for (id, op) in ops {
+            drop(op);
             self.ctx.world().cancel(OpId::new(id));
         }
     }
