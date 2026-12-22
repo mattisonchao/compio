@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-driver"
-version = "0.12.6-dst.5"
+version = "0.12.6-dst.6"
 description = "Interim fork of compio-driver with simulation hooks, pending upstream; not for general use. Low-level driver for compio"
 categories = ["asynchronous"]
 keywords = ["async", "iocp", "io-uring"]
