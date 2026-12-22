@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
+    hash::BuildHasherDefault,
     mem::MaybeUninit,
     panic::AssertUnwindSafe,
     rc::Rc,
@@ -13,7 +14,7 @@ use std::{
 use crate::{
     Entry,
     panic::catch_unwind_io,
-    sim::{Context, OpCx, OpId, current_or_err},
+    sim::{Context, IdHasher, IdMap, OpCx, OpId, current_or_err},
     sys::{extra::SimExtra, prelude::*},
 };
 
@@ -183,9 +184,14 @@ pub struct BlockingDone {
 pub(crate) struct Driver {
     ctx: Rc<Context>,
     shared: Arc<Shared>,
-    ops: BTreeMap<u64, Pending>,
+    // Never iterated, except in `drop`, which sorts the ids.
+    ops: IdMap<u64, Pending>,
     // Ops pushed and not offered to the world yet, in push order.
     fresh: Vec<u64>,
+    // The ids of the current round, and those seen in it: kept between
+    // rounds so a round does not allocate.
+    round: Vec<u64>,
+    seen: HashSet<u64, BuildHasherDefault<IdHasher>>,
     // Results of cancelled ops, delivered in the next poll.
     cancelled: Vec<Entry>,
     // Whether blocking work is deferred rather than run inline.
@@ -199,7 +205,9 @@ impl Driver {
         Ok(Self {
             ctx: current_or_err()?,
             shared: Arc::default(),
-            ops: BTreeMap::new(),
+            ops: IdMap::default(),
+            round: Vec::new(),
+            seen: HashSet::default(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
             defer_blocking: false,
@@ -290,12 +298,13 @@ impl Driver {
     /// Offer every fresh and woken op to the world once. Returns whether any
     /// op completed.
     fn run_round(&mut self) -> bool {
-        let mut ids = std::mem::take(&mut self.fresh);
+        let mut ids = std::mem::take(&mut self.round);
+        ids.append(&mut self.fresh);
         ids.append(&mut self.shared.woken.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut seen = HashSet::with_capacity(ids.len());
+        self.seen.clear();
         let mut completed = false;
-        for id in ids {
-            if !seen.insert(id) {
+        for &id in &ids {
+            if !self.seen.insert(id) {
                 continue;
             }
             let Some(op) = self.ops.get(&id) else {
@@ -330,6 +339,8 @@ impl Driver {
             Entry::new(op.key, res).notify();
             completed = true;
         }
+        ids.clear();
+        self.round = ids;
         completed
     }
 
@@ -370,7 +381,10 @@ impl AsRawFd for Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        for id in std::mem::take(&mut self.ops).into_keys() {
+        // In id order, as the world expects a deterministic order.
+        let mut ids: Vec<u64> = std::mem::take(&mut self.ops).into_keys().collect();
+        ids.sort_unstable();
+        for id in ids {
             self.ctx.world().cancel(OpId::new(id));
         }
     }

@@ -37,6 +37,7 @@ use std::{
     collections::HashMap,
     ffi::CStr,
     fmt,
+    hash::{BuildHasherDefault, Hasher},
     io::{self, IoSlice},
     net::{Shutdown, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
@@ -1016,9 +1017,9 @@ fn pipe_of(fd: RawFd) -> Option<(libc::dev_t, libc::ino_t)> {
 struct FdTable {
     // Nothing is registered on it: it is the fd the driver offers for polling.
     epoll: OwnedFd,
-    entries: HashMap<RawFd, FdEntry>,
+    entries: IdMap<RawFd, FdEntry>,
     // How many entries, in `entries` and `stale`, each handle has.
-    counts: HashMap<SimHandle, usize>,
+    counts: IdMap<SimHandle, usize>,
     // Dropped placeholders found when their number came back, reported with
     // the next reap so that kernel fd numbering cannot change when the world
     // learns about a close. Their pipes are closed then too, outside any
@@ -1038,8 +1039,8 @@ impl FdTable {
         let epoll = unsafe { OwnedFd::from_raw_fd(epoll as RawFd) };
         Ok(Self {
             epoll,
-            entries: HashMap::new(),
-            counts: HashMap::new(),
+            entries: IdMap::default(),
+            counts: IdMap::default(),
             stale: Vec::new(),
             closes_reported: false,
             seen: None,
@@ -1180,5 +1181,52 @@ impl<F, T> compio_buf::IntoInner for WorldCall<F, T> {
 
     fn into_inner(self) -> Self::Inner {
         self.value
+    }
+}
+
+/// A hash map keyed by small integers: fd numbers, handles, op ids.
+///
+/// Nothing iterates one in a way that can change a run, so its order does not
+/// matter, and the keys are not chosen by an adversary.
+pub(crate) type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
+
+/// A multiplicative hasher for integer keys, much cheaper than the default
+/// SipHash.
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl IdHasher {
+    fn add(&mut self, n: u64) {
+        // An odd constant spreads consecutive keys over the high bits the
+        // table uses; the rotation mixes the words of a multi-word key.
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(b.into());
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.add(n.into());
+    }
+
+    fn write_i32(&mut self, n: i32) {
+        self.add(n as u32 as u64);
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
     }
 }
