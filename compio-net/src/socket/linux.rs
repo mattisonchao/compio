@@ -41,6 +41,7 @@ impl SocketState {
         }
     }
 
+    #[cfg_attr(compio_sim, allow(dead_code))]
     fn set_bit(&self, offset: usize, value: bool) {
         let bits = if value { NON_EMPTY } else { EMPTY } << offset;
         self.state
@@ -55,21 +56,32 @@ impl SocketState {
         }
     }
 
+    #[cfg(not(compio_sim))]
     pub(super) fn set_recv(&self, extra: &Extra) {
         if let Ok(n) = extra.sock_nonempty() {
             self.set_bit(RECV_OFFSET, n);
         }
     }
 
+    // The simulated driver never reports `sock_nonempty`, and asking builds an
+    // error for every receive only to drop it.
+    #[cfg(compio_sim)]
+    pub(super) fn set_recv(&self, _: &Extra) {}
+
     pub(super) fn set_recv_op(&self, op: &mut impl PollFirst) {
         self.set_op(RECV_OFFSET, op);
     }
 
+    #[cfg(not(compio_sim))]
     pub(super) fn set_accept(&self, extra: &Extra) {
         if let Ok(n) = extra.sock_nonempty() {
             self.set_bit(ACCEPT_OFFSET, n);
         }
     }
+
+    // See `set_recv`.
+    #[cfg(compio_sim)]
+    pub(super) fn set_accept(&self, _: &Extra) {}
 
     pub(super) fn set_accept_op(&self, op: &mut impl PollFirst) {
         self.set_op(ACCEPT_OFFSET, op);
