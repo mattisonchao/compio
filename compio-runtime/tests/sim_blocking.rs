@@ -31,9 +31,8 @@ fn blocking_closure_can_use_the_runtime() {
             Runtime::with_current(|rt| {
                 rt.flush();
                 // A nested blocking closure, queued from inside the first one.
-                let inner = rt.spawn(async {
-                    compio_runtime::spawn_blocking(|| 2).await.unwrap() + 3
-                });
+                let inner =
+                    rt.spawn(async { compio_runtime::spawn_blocking(|| 2).await.unwrap() + 3 });
                 INNER.set(Some(inner));
             });
             1

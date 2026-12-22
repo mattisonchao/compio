@@ -79,11 +79,7 @@ pub trait Scheduler: 'static {
     /// Called once per task, before it is first handed to
     /// [`schedule`](Self::schedule). Does nothing by default.
     #[cfg(compio_sim)]
-    fn spawned(
-        &mut self,
-        key: TaskKey,
-        location: Option<&'static std::panic::Location<'static>>,
-    ) {
+    fn spawned(&mut self, key: TaskKey, location: Option<&'static std::panic::Location<'static>>) {
         let _ = (key, location);
     }
 }
