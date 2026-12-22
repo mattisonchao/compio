@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashSet},
     mem::MaybeUninit,
     panic::AssertUnwindSafe,
@@ -34,6 +34,14 @@ pub trait OpCode {
     /// Offer the operation to the world.
     #[doc(hidden)]
     fn operate_sim(&mut self, ctx: &SimCx<'_, '_>) -> Poll<io::Result<usize>>;
+
+    /// Run the blocking part of an operation whose
+    /// [`operate_sim`](Self::operate_sim) deferred it, outside of the driver.
+    /// Called once, and only for such an operation.
+    #[doc(hidden)]
+    fn run_blocking_sim(&mut self) -> io::Result<usize> {
+        unreachable!("the operation did not defer blocking work")
+    }
 }
 
 /// What an [`OpCode`] needs to reach the world.
@@ -41,9 +49,25 @@ pub trait OpCode {
 pub struct SimCx<'a, 'b> {
     pub(crate) ctx: &'a Context,
     pub(crate) cx: RefCell<OpCx<'b>>,
+    // Whether the driver runs blocking work outside of itself.
+    pub(crate) defer: bool,
+    // Set when the op deferred its blocking work.
+    pub(crate) deferred: Cell<bool>,
 }
 
 impl<'b> SimCx<'_, 'b> {
+    /// Ask to run the blocking part of this op later, outside of the driver,
+    /// through [`OpCode::run_blocking_sim`]. Returns `false` when the driver
+    /// runs blocking work inline, in which case the op must do it now.
+    ///
+    /// An op that deferred returns [`Poll::Pending`] and is not offered again.
+    pub(crate) fn defer_blocking(&self) -> bool {
+        if self.defer {
+            self.deferred.set(true);
+        }
+        self.defer
+    }
+
     /// Call the world with the context of this op.
     pub(crate) fn call<R>(
         &self,
@@ -56,12 +80,18 @@ impl<'b> SimCx<'_, 'b> {
 pub(crate) trait Carry {
     fn operate(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>>;
 
+    fn run_blocking(&mut self) -> io::Result<usize>;
+
     unsafe fn set_result(&mut self, _: &io::Result<usize>, _: &crate::Extra);
 }
 
 impl<T: OpCode> Carry for Carrier<T> {
     fn operate(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         self.as_sim().operate_sim(cx)
+    }
+
+    fn run_blocking(&mut self) -> io::Result<usize> {
+        self.as_sim().run_blocking_sim()
     }
 
     unsafe fn set_result(&mut self, _: &io::Result<usize>, _: &crate::Extra) {}
@@ -107,6 +137,45 @@ impl Wake for DriverWaker {
 struct Pending {
     key: ErasedKey,
     waker: Waker,
+    // The op waits in `Driver::deferred` for its blocking work to run.
+    deferred: bool,
+}
+
+/// The blocking work of an operation, handed out by
+/// [`Proactor::take_blocking`](crate::Proactor::take_blocking) to run while
+/// the driver is not borrowed.
+pub struct BlockingJob {
+    id: u64,
+    key: ErasedKey,
+}
+
+impl BlockingJob {
+    /// Run the work, and hand the result to
+    /// [`Proactor::finish_blocking`](crate::Proactor::finish_blocking).
+    ///
+    /// A panic of the work is caught, and resumed where the operation is
+    /// popped, as with the thread pool. The work must not cancel its own
+    /// operation.
+    pub fn run(self) -> BlockingDone {
+        let res = {
+            let mut raw = self.key.borrow();
+            catch_unwind_io(AssertUnwindSafe(|| raw.carrier.run_blocking()))
+        };
+        BlockingDone { id: self.id, res }
+    }
+}
+
+impl std::fmt::Debug for BlockingJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockingJob").field("id", &self.id).finish()
+    }
+}
+
+/// The result of a [`BlockingJob`].
+#[derive(Debug)]
+pub struct BlockingDone {
+    id: u64,
+    res: io::Result<usize>,
 }
 
 /// The simulation driver: forwards every operation to the thread's
@@ -119,6 +188,10 @@ pub(crate) struct Driver {
     fresh: Vec<u64>,
     // Results of cancelled ops, delivered in the next poll.
     cancelled: Vec<Entry>,
+    // Whether blocking work is deferred rather than run inline.
+    defer_blocking: bool,
+    // Ops whose blocking work waits to be taken, in defer order.
+    deferred: VecDeque<u64>,
 }
 
 impl Driver {
@@ -129,6 +202,8 @@ impl Driver {
             ops: BTreeMap::new(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
+            defer_blocking: false,
+            deferred: VecDeque::new(),
         })
     }
 
@@ -147,6 +222,11 @@ impl Driver {
     pub fn cancel(&mut self, key: ErasedKey) {
         let id = key.borrow().extra().0.op_id();
         if let Some(op) = self.ops.remove(&id) {
+            // The blocking work of a cancelled op never runs, like a queued
+            // pool job.
+            if op.deferred {
+                self.deferred.retain(|&d| d != id);
+            }
             self.ctx.world().cancel(OpId::new(id));
             self.cancelled.push(Entry::new(
                 op.key,
@@ -163,7 +243,14 @@ impl Driver {
             id,
             shared: self.shared.clone(),
         }));
-        self.ops.insert(id, Pending { key, waker });
+        self.ops.insert(
+            id,
+            Pending {
+                key,
+                waker,
+                deferred: false,
+            },
+        );
         self.fresh.push(id);
         Poll::Pending
     }
@@ -181,7 +268,9 @@ impl Driver {
             busy = true;
         }
         busy |= self.run_round();
+        // Deferred work runs at the current time, so the world must not wait.
         busy |= !self.fresh.is_empty()
+            || !self.deferred.is_empty()
             || self.shared.notified.swap(false, Ordering::AcqRel)
             || !self.woken_is_empty();
         let timeout = if busy { Some(Duration::ZERO) } else { timeout };
@@ -212,9 +301,14 @@ impl Driver {
             let Some(op) = self.ops.get(&id) else {
                 continue;
             };
+            if op.deferred {
+                continue;
+            }
             let cx = SimCx {
                 ctx: &self.ctx,
                 cx: RefCell::new(OpCx::new(OpId::new(id), &op.waker)),
+                defer: self.defer_blocking,
+                deferred: Cell::new(false),
             };
             let res = {
                 let mut raw = op.key.borrow();
@@ -223,6 +317,10 @@ impl Driver {
                     Poll::Pending => Ok(None),
                 }))
             };
+            if cx.deferred.get() {
+                self.ops.get_mut(&id).expect("op is pending").deferred = true;
+                self.deferred.push_back(id);
+            }
             let res = match res {
                 Ok(None) => continue,
                 Ok(Some(n)) => Ok(n),
@@ -237,6 +335,26 @@ impl Driver {
 
     pub fn waker(&self) -> Waker {
         Waker::from(Arc::new(DriverWaker(self.shared.clone())))
+    }
+
+    pub fn set_defer_blocking(&mut self, defer: bool) {
+        self.defer_blocking = defer;
+    }
+
+    pub fn take_blocking(&mut self) -> Option<BlockingJob> {
+        let id = self.deferred.pop_front()?;
+        let op = self.ops.get(&id).expect("a deferred op is pending");
+        Some(BlockingJob {
+            id,
+            key: op.key.clone(),
+        })
+    }
+
+    pub fn finish_blocking(&mut self, done: BlockingDone) {
+        // Gone if the op was cancelled while its work ran.
+        if let Some(op) = self.ops.remove(&done.id) {
+            Entry::new(op.key, done.res).notify();
+        }
     }
 
     pub fn pop_multishot(&mut self, _: &ErasedKey) -> Option<BufResult<usize, crate::sys::Extra>> {

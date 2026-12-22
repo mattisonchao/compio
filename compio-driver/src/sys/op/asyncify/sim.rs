@@ -3,8 +3,10 @@ use crate::{
     sys::{driver::SimCx, op::*},
 };
 
-// Blocking work runs inline on the simulation thread, when the driver reaches
-// the op in its ready queue.
+// Blocking work runs on the simulation thread. By default it runs inline, when
+// the driver reaches the op in its ready queue. A driver that defers blocking
+// work hands it out instead, to run once the driver is no longer borrowed (see
+// `Proactor::take_blocking`).
 
 impl<D, F> OpCode for Asyncify<F, D>
 where
@@ -13,14 +15,21 @@ where
 {
     type Control = ();
 
-    fn operate_sim(&mut self, _: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+    fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+        if cx.defer_blocking() {
+            return Poll::Pending;
+        }
+        Poll::Ready(self.run_blocking_sim())
+    }
+
+    fn run_blocking_sim(&mut self) -> io::Result<usize> {
         let f = self
             .f
             .take()
             .expect("the operate method could only be called once");
         let BufResult(res, data) = f();
         self.data = Some(data);
-        Poll::Ready(res)
+        res
     }
 }
 
@@ -32,14 +41,21 @@ where
 {
     type Control = ();
 
-    fn operate_sim(&mut self, _: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+    fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+        if cx.defer_blocking() {
+            return Poll::Pending;
+        }
+        Poll::Ready(self.run_blocking_sim())
+    }
+
+    fn run_blocking_sim(&mut self) -> io::Result<usize> {
         let f = self
             .f
             .take()
             .expect("the operate method could only be called once");
         let BufResult(res, data) = f(&self.fd);
         self.data = Some(data);
-        Poll::Ready(res)
+        res
     }
 }
 
@@ -52,13 +68,20 @@ where
 {
     type Control = ();
 
-    fn operate_sim(&mut self, _: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+    fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
+        if cx.defer_blocking() {
+            return Poll::Pending;
+        }
+        Poll::Ready(self.run_blocking_sim())
+    }
+
+    fn run_blocking_sim(&mut self) -> io::Result<usize> {
         let f = self
             .f
             .take()
             .expect("the operate method could only be called once");
         let BufResult(res, data) = f(&self.fd1, &self.fd2);
         self.data = Some(data);
-        Poll::Ready(res)
+        res
     }
 }

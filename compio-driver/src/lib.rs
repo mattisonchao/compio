@@ -301,6 +301,33 @@ impl Proactor {
         self.driver.poll(timeout)
     }
 
+    /// Defer blocking work, such as [`op::Asyncify`], instead of running it
+    /// inline while the driver polls. Off by default.
+    ///
+    /// When on, [`poll`](Self::poll) leaves such work queued, in the order the
+    /// driver reached it, and the caller runs it with
+    /// [`take_blocking`](Self::take_blocking) and
+    /// [`finish_blocking`](Self::finish_blocking) while it does not borrow the
+    /// proactor, so that the work can submit operations of its own.
+    #[cfg(sim)]
+    pub fn set_defer_blocking(&mut self, defer: bool) {
+        self.driver.set_defer_blocking(defer)
+    }
+
+    /// Take the next deferred blocking work, in defer order. The work of a
+    /// cancelled operation is never handed out.
+    #[cfg(sim)]
+    pub fn take_blocking(&mut self) -> Option<BlockingJob> {
+        self.driver.take_blocking()
+    }
+
+    /// Complete the operation of a [`BlockingJob`] with its result, waking its
+    /// future. Does nothing if the operation was cancelled meanwhile.
+    #[cfg(sim)]
+    pub fn finish_blocking(&mut self, done: BlockingDone) {
+        self.driver.finish_blocking(done)
+    }
+
     /// Get the pushed operations from the completion entries.
     ///
     /// # Panics

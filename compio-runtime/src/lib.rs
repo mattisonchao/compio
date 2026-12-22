@@ -406,8 +406,31 @@ impl Runtime {
                 _ => panic!("{e:?}"),
             },
         }
+        #[cfg(all(compio_sim, target_os = "linux"))]
+        {
+            drop(driver);
+            self.run_blocking();
+        }
         #[cfg(feature = "time")]
         self.timer_runtime.borrow_mut().wake();
+    }
+
+    /// Run the blocking closures the simulated driver deferred, in defer order,
+    /// without borrowing the driver: a closure may submit operations or spawn
+    /// tasks. Those it submits run in the next poll.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    #[allow(
+        clippy::while_let_loop,
+        reason = "a `while let` would hold the driver borrow across the closure"
+    )]
+    fn run_blocking(&self) {
+        loop {
+            // A closure may cancel a job behind it, so take them one by one.
+            let job = self.driver.borrow_mut().take_blocking();
+            let Some(job) = job else { break };
+            let done = job.run();
+            self.driver.borrow_mut().finish_blocking(done);
+        }
     }
 
     /// Get buffer pool of the runtime.
@@ -615,7 +638,12 @@ impl RuntimeBuilder {
         if !thread_affinity.is_empty() {
             bind_to_cpu_set(thread_affinity);
         }
-        let driver = proactor_builder.build()?;
+        #[cfg_attr(not(all(compio_sim, target_os = "linux")), allow(unused_mut))]
+        let mut driver = proactor_builder.build()?;
+        // The simulated driver runs blocking closures on this thread. Run them
+        // in `poll_with`, outside of the driver, so they can use the runtime.
+        #[cfg(all(compio_sim, target_os = "linux"))]
+        driver.set_defer_blocking(true);
         let executor = Executor::with_config(ExecutorConfig {
             max_interval: *event_interval,
             sync_queue_size: *sync_queue_size,
