@@ -368,6 +368,20 @@ impl Driver {
         Ok(())
     }
 
+    /// Whether a [`poll`](Self::poll) now could do anything apart from
+    /// polling the world: reap a closed placeholder, deliver a cancelled op's
+    /// result, offer a fresh or woken op, hand out deferred blocking work, or
+    /// take a wake from another thread. The world itself is the caller's to
+    /// ask about.
+    pub fn needs_poll(&self) -> bool {
+        self.ctx.reap_due()
+            || !self.cancelled.is_empty()
+            || !self.fresh.is_empty()
+            || !self.deferred.is_empty()
+            || self.shared.notified.load(Ordering::Acquire)
+            || !self.woken_is_empty()
+    }
+
     fn woken_is_empty(&self) -> bool {
         !self.shared.has_woken.load(Ordering::Acquire)
             || self

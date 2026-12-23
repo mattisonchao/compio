@@ -1012,6 +1012,12 @@ impl Context {
         drop(fd);
     }
 
+    /// Whether a [`reap`](Self::reap) now could find a closed placeholder:
+    /// `false` only when closes are reported and none was since the last one.
+    pub(crate) fn reap_due(&self) -> bool {
+        self.fds.borrow().reap_due()
+    }
+
     /// Report the handles whose placeholders the program all dropped, in
     /// handle order.
     pub(crate) fn reap(&self) -> io::Result<()> {
@@ -1110,6 +1116,12 @@ impl FdTable {
             closes_reported: false,
             seen: None,
         })
+    }
+
+    /// Whether [`reap`](Self::reap) would look at anything: the same test as
+    /// its early return.
+    fn reap_due(&self) -> bool {
+        !(self.closes_reported && self.stale.is_empty() && self.seen == Some(closes_reported()))
     }
 
     /// Whether `fd` is known to be open still without looking: closes are

@@ -424,6 +424,25 @@ impl Runtime {
         self.timer_runtime.borrow_mut().wake();
     }
 
+    /// Whether [`poll_with`](Self::poll_with) now could do anything apart from
+    /// polling the simulated world: the driver has work (see
+    /// `Proactor::needs_poll`), or a timer is due. A simulator that polls
+    /// many idle runtimes at each step skips those that need none.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn needs_poll(&self) -> bool {
+        self.driver.borrow().needs_poll() || self.timer_due()
+    }
+
+    /// Whether a timer is due, which [`poll_with`](Self::poll_with) wakes.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    fn timer_due(&self) -> bool {
+        #[cfg(feature = "time")]
+        return self.timer_runtime.borrow().min_timeout() == Some(Duration::ZERO);
+        #[cfg(not(feature = "time"))]
+        false
+    }
+
     /// Run the blocking closures the simulated driver deferred, in defer order,
     /// without borrowing the driver: a closure may submit operations or spawn
     /// tasks. Those it submits run in the next poll.

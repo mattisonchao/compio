@@ -240,6 +240,14 @@ impl Proactor {
         }
     }
 
+    /// Whether a [`poll`](Self::poll) now could do anything apart from
+    /// polling the simulated world, which the caller asks about itself.
+    #[cfg(sim)]
+    #[doc(hidden)]
+    pub fn needs_poll(&self) -> bool {
+        self.driver.needs_poll()
+    }
+
     /// Tag the operations pushed from now on with `tag`, the tag of the task
     /// that pushes them, for [`forget_tagged`](Self::forget_tagged).
     #[cfg(sim)]
