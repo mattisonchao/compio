@@ -93,6 +93,15 @@ impl TimerRuntime {
         })
     }
 
+    /// Whether the first timer is due now: the same answer as a
+    /// [`min_timeout`](Self::min_timeout) of zero, without the subtraction.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    pub fn is_due(&self) -> bool {
+        self.wheel
+            .first_key_value()
+            .is_some_and(|(key, _)| key.deadline <= self.now())
+    }
+
     /// Wake all the timer futures that have reached their deadline.
     pub fn wake(&mut self) {
         if self.wheel.is_empty() {

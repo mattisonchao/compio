@@ -438,7 +438,7 @@ impl Runtime {
     #[cfg(all(compio_sim, target_os = "linux"))]
     fn timer_due(&self) -> bool {
         #[cfg(feature = "time")]
-        return self.timer_runtime.borrow().min_timeout() == Some(Duration::ZERO);
+        return self.timer_runtime.borrow().is_due();
         #[cfg(not(feature = "time"))]
         false
     }
