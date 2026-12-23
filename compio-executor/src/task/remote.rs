@@ -73,7 +73,12 @@ impl<'a> Remote<'a> {
                 crate::yield_now()
             }
         }
-        if !notified && let Some(ref waker) = shared.waker {
+        // A wake while the queue was full came before the push. A simulator
+        // decides from the driver's wakes which runtime to look at, and must
+        // hear one that comes after the task is in the queue: wake it again.
+        if (!notified || cfg!(compio_sim))
+            && let Some(ref waker) = shared.waker
+        {
             waker.wake_by_ref();
         }
 
