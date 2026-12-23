@@ -443,6 +443,18 @@ impl Runtime {
         false
     }
 
+    /// Calls `hook` whenever this runtime comes to need a poll from outside
+    /// one of its own: its driver's waker is woken (as every wake or cancel
+    /// of one of its tasks does, from any thread), one of its ops is woken,
+    /// or one is cancelled. A simulator driving many runtimes on one thread
+    /// keeps track of those with work this way. Set once; returns whether
+    /// this call set it.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn set_wake_hook(&self, hook: compio_driver::sim::WakeHook) -> bool {
+        self.driver.borrow().set_wake_hook(hook)
+    }
+
     /// [`needs_poll`](Self::needs_poll), with the time `now` that the
     /// runtime's [clock](RuntimeBuilder::clock) reads: a simulator that asks
     /// many runtimes sharing one clock reads it once, not once per runtime.

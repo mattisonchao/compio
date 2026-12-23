@@ -425,6 +425,17 @@ impl Proactor {
         op.set_waker(waker);
     }
 
+    /// Calls `hook` whenever the simulated driver comes to need a poll from
+    /// outside one of its own: its waker is woken, one of its ops is woken,
+    /// or one is cancelled. A simulator driving many runtimes on one thread
+    /// keeps track of those that need one this way. Set once; returns
+    /// whether this call set it.
+    #[cfg(sim)]
+    #[doc(hidden)]
+    pub fn set_wake_hook(&self, hook: crate::sim::WakeHook) -> bool {
+        self.driver.set_wake_hook(hook)
+    }
+
     /// Create a waker to interrupt the inner driver.
     pub fn waker(&self) -> Waker {
         self.driver.waker()

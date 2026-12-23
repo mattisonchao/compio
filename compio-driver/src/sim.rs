@@ -715,6 +715,13 @@ pub fn handle_of(fd: RawFd) -> io::Result<SimHandle> {
     current_or_err()?.handle(fd)
 }
 
+/// What a simulator gives a simulated driver to hear when it comes to need a
+/// poll from outside one of its own (see [`Proactor::set_wake_hook`]). It
+/// may be called from any thread, and must not call back into the driver.
+///
+/// [`Proactor::set_wake_hook`]: crate::Proactor::set_wake_hook
+pub type WakeHook = Box<dyn Fn() + Send + Sync>;
+
 /// How many of the latest closes reported on a thread it remembers by fd.
 const CLOSE_LOG: usize = 64;
 

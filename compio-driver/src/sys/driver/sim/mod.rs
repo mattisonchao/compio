@@ -6,7 +6,7 @@ use std::{
     panic::AssertUnwindSafe,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -14,7 +14,7 @@ use std::{
 use crate::{
     Entry,
     panic::catch_unwind_io,
-    sim::{Context, IdHasher, IdMap, OpCx, OpId, current_or_err},
+    sim::{Context, IdHasher, IdMap, OpCx, OpId, WakeHook, current_or_err},
     sys::{extra::SimExtra, prelude::*},
 };
 
@@ -119,6 +119,27 @@ struct Shared {
     // before it is emptied, so that an idle poll need not take the lock.
     has_woken: AtomicBool,
     notified: AtomicBool,
+    hook: Hook,
+}
+
+/// The simulator's [`WakeHook`], once set.
+#[derive(Default)]
+struct Hook(OnceLock<WakeHook>);
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Hook").field(&self.0.get().is_some()).finish()
+    }
+}
+
+impl Shared {
+    /// The driver came to need a poll from outside one of its own: tell the
+    /// simulator, if it asked.
+    fn heard(&self) {
+        if let Some(hook) = self.hook.0.get() {
+            hook();
+        }
+    }
 }
 
 struct OpWaker {
@@ -135,6 +156,8 @@ impl Wake for OpWaker {
         let mut woken = self.shared.woken.lock().unwrap_or_else(|e| e.into_inner());
         woken.push(self.id);
         self.shared.has_woken.store(true, Ordering::Release);
+        drop(woken);
+        self.shared.heard();
     }
 }
 
@@ -147,6 +170,7 @@ impl Wake for DriverWaker {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.notified.store(true, Ordering::Release);
+        self.0.heard();
     }
 }
 
@@ -297,6 +321,7 @@ impl Driver {
             seq,
             Entry::new(op.key, Err(io::Error::from_raw_os_error(libc::ECANCELED))),
         ));
+        self.shared.heard();
     }
 
     /// Tag the ops pushed from now on with `tag`, the tag of the task that
@@ -451,6 +476,13 @@ impl Driver {
         ids.clear();
         self.round = ids;
         completed
+    }
+
+    /// Calls `hook` whenever this driver comes to need a poll from outside
+    /// one of its own: its waker is woken, an op of it is woken, or an op is
+    /// cancelled. Set once; returns whether this call set it.
+    pub fn set_wake_hook(&self, hook: WakeHook) -> bool {
+        self.shared.hook.0.set(hook).is_ok()
     }
 
     pub fn waker(&self) -> Waker {
