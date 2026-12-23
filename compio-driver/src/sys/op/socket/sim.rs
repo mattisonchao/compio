@@ -140,7 +140,7 @@ impl<T: IoBufMut, S: AsFd> OpCode for RecvFrom<T, S> {
         let cap = dst.len();
         let flags = self.header.flags;
         let (n, addr) = ready!(read_into(
-            vec![dst],
+            &mut [dst],
             None,
             |b, _| cx.call(|w, c| w.recv_from(c, h, &mut *b[0], flags)),
             |(n, _)| (*n, 0),
@@ -155,11 +155,11 @@ impl<T: IoVectoredBufMut, S: AsFd> OpCode for RecvFromVectored<T, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.header.fd)?;
-        let dst = uninit_of_vec(&mut self.buffer);
+        let mut dst = uninit_of_vec(&mut self.buffer);
         let cap = dst.iter().map(|d| d.len()).sum::<usize>();
         let flags = self.header.flags;
         let (n, addr) = ready!(read_into(
-            dst,
+            &mut dst,
             None,
             |b, _| cx.call(|w, c| w.recv_from_vectored(c, h, b, flags)),
             |(n, _)| (*n, 0),
@@ -195,13 +195,13 @@ impl<T: IoVectoredBufMut, C: IoBufMut, S: AsFd> OpCode for RecvMsg<T, C, S> {
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         let h = handle(cx, &self.header.fd)?;
-        let dst = uninit_of_vec(&mut self.buffer);
+        let mut dst = uninit_of_vec(&mut self.buffer);
         let cap = dst.iter().map(|d| d.len()).sum::<usize>();
         let control = uninit_of(&mut self.control);
         let control_cap = control.len();
         let flags = self.header.flags;
         let meta = ready!(read_into(
-            dst,
+            &mut dst,
             Some(control),
             |b, ctl| cx.call(|w, c| w.recv_msg(c, h, b, ctl, flags)),
             |m| (m.len, m.control_len),

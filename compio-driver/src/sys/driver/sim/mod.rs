@@ -553,9 +553,10 @@ thread_local! {
 /// the `data` and `control` destinations, and `filled` says how many bytes of
 /// each it wrote (from the start, across the data slices in order); only
 /// those are copied into the destinations. The cost is linear in the bytes
-/// read, not in the size of the buffers.
+/// read, not in the size of the buffers. A single data destination, the
+/// common read, allocates nothing.
 pub(crate) fn read_into<R>(
-    data: Vec<&mut [MaybeUninit<u8>]>,
+    data: &mut [&mut [MaybeUninit<u8>]],
     control: Option<&mut [MaybeUninit<u8>]>,
     f: impl FnOnce(&mut [&mut [u8]], &mut [u8]) -> Poll<io::Result<R>>,
     filled: impl FnOnce(&R) -> (usize, usize),
@@ -567,19 +568,28 @@ pub(crate) fn read_into<R>(
     if scratch.len() < data_len + control_len {
         scratch.resize(data_len + control_len, 0);
     }
-    let (mut rest, tail) = scratch.split_at_mut(data_len);
+    let (rest, tail) = scratch.split_at_mut(data_len);
     let control_scratch = &mut tail[..control_len];
-    let mut slices = Vec::with_capacity(data.len());
-    for d in &data {
-        let (head, next) = rest.split_at_mut(d.len());
-        slices.push(head);
-        rest = next;
-    }
-    let res = f(&mut slices, control_scratch);
+    let mut one: [&mut [u8]; 1];
+    let mut many: Vec<&mut [u8]>;
+    let slices: &mut [&mut [u8]] = if data.len() == 1 {
+        one = [rest];
+        &mut one
+    } else {
+        many = Vec::with_capacity(data.len());
+        let mut rest = rest;
+        for d in data.iter() {
+            let (head, next) = rest.split_at_mut(d.len());
+            many.push(head);
+            rest = next;
+        }
+        &mut many
+    };
+    let res = f(slices, control_scratch);
     if let Poll::Ready(Ok(r)) = &res {
         let (n, c) = filled(r);
         let mut left = n.min(data_len);
-        for (dst, src) in data.into_iter().zip(slices.iter_mut()) {
+        for (dst, src) in data.iter_mut().zip(slices.iter_mut()) {
             let k = left.min(dst.len());
             copy_out(&mut dst[..k], &mut src[..k]);
             left -= k;
@@ -611,7 +621,7 @@ pub(crate) fn read_buf<T: IoBufMut + ?Sized>(
     // `read_into` writes only initialized bytes into it.
     let dst = buf.as_uninit();
     let cap = dst.len();
-    read_into(vec![dst], None, |b, _| f(&mut *b[0]), |n| (*n, 0)).map_ok(|n| n.min(cap))
+    read_into(&mut [dst], None, |b, _| f(&mut *b[0]), |n| (*n, 0)).map_ok(|n| n.min(cap))
 }
 
 /// [`read_into`] for a vectored buffer; the result is clamped to its
@@ -621,9 +631,9 @@ pub(crate) fn read_bufs<T: IoVectoredBufMut + ?Sized>(
     f: impl FnOnce(&mut [&mut [u8]]) -> Poll<io::Result<usize>>,
 ) -> Poll<io::Result<usize>> {
     // `read_into` writes only initialized bytes into them.
-    let dst: Vec<_> = buf.iter_uninit_slice().collect();
+    let mut dst: Vec<_> = buf.iter_uninit_slice().collect();
     let cap = dst.iter().map(|d| d.len()).sum::<usize>();
-    read_into(dst, None, |b, _| f(b), |n| (*n, 0)).map_ok(|n| n.min(cap))
+    read_into(&mut dst, None, |b, _| f(b), |n| (*n, 0)).map_ok(|n| n.min(cap))
 }
 
 /// The uninitialized capacity of one buffer and of a vectored buffer, for
