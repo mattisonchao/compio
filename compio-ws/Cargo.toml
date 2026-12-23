@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-ws"
-version = "0.4.0-dst.5.2"
+version = "0.4.0-dst.5.3"
 description = "Interim fork of compio-ws on the compio-dst crates (compio with simulation hooks), pending upstream; not for general use. WebSocket library for the compio runtime"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net", "websocket"]
