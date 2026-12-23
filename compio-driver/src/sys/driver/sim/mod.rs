@@ -115,6 +115,9 @@ impl<T: OpCode> Carry for Carrier<T> {
 #[derive(Debug, Default)]
 struct Shared {
     woken: Mutex<Vec<u64>>,
+    // Set, under the lock, when an id is pushed to `woken`, and cleared
+    // before it is emptied, so that an idle poll need not take the lock.
+    has_woken: AtomicBool,
     notified: AtomicBool,
 }
 
@@ -129,11 +132,9 @@ impl Wake for OpWaker {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.shared
-            .woken
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(self.id);
+        let mut woken = self.shared.woken.lock().unwrap_or_else(|e| e.into_inner());
+        woken.push(self.id);
+        self.shared.has_woken.store(true, Ordering::Release);
     }
 }
 
@@ -368,11 +369,20 @@ impl Driver {
     }
 
     fn woken_is_empty(&self) -> bool {
-        self.shared
-            .woken
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        !self.shared.has_woken.load(Ordering::Acquire)
+            || self
+                .shared
+                .woken
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
+    /// Move the woken ids, if any, to the end of `ids`, in wake order.
+    fn take_woken(&self, ids: &mut Vec<u64>) {
+        if self.shared.has_woken.swap(false, Ordering::AcqRel) {
+            ids.append(&mut self.shared.woken.lock().unwrap_or_else(|e| e.into_inner()));
+        }
     }
 
     /// Offer every fresh and woken op to the world once. Returns whether any
@@ -380,7 +390,12 @@ impl Driver {
     fn run_round(&mut self) -> bool {
         let mut ids = std::mem::take(&mut self.round);
         ids.append(&mut self.fresh);
-        ids.append(&mut self.shared.woken.lock().unwrap_or_else(|e| e.into_inner()));
+        self.take_woken(&mut ids);
+        // Nothing to offer: an idle driver's round ends here.
+        if ids.is_empty() {
+            self.round = ids;
+            return false;
+        }
         self.seen.clear();
         let mut completed = false;
         for &id in &ids {
