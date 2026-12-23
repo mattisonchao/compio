@@ -92,6 +92,12 @@ fn reuse(raw: i32, file: &File) -> OwnedFd {
 
 #[test]
 fn reported_closes_release_their_handles_in_handle_order() {
+    // On a thread of its own, whose close count starts at 0: no full look
+    // at every placeholder (one each `CLOSE_LOG` reports) falls in it.
+    std::thread::spawn(handle_order).join().unwrap();
+}
+
+fn handle_order() {
     let (_serial, world, _guard, mut p) = reporting();
     let a = socket();
     let b = socket();
@@ -200,6 +206,11 @@ fn a_close_reported_on_another_thread_makes_the_driver_look_at_every_placeholder
 
 #[test]
 fn a_report_without_its_fd_makes_the_driver_look_at_every_placeholder() {
+    // On a thread of its own, as `reported_closes_release_their_handles_in_handle_order`.
+    std::thread::spawn(report_without_fd).join().unwrap();
+}
+
+fn report_without_fd() {
     let (_serial, world, _guard, mut p) = reporting();
     let a = socket();
     let b = socket();
@@ -234,6 +245,27 @@ fn more_reports_than_the_log_holds_make_the_driver_look_at_every_placeholder() {
     }
     poll(&mut p);
     assert_eq!(*world.closed.borrow(), vec![1, 2]);
+}
+
+#[test]
+fn a_close_never_reported_is_found_within_a_log_of_reports() {
+    let (_serial, world, _guard, mut p) = reporting();
+    let a = socket();
+    let b = socket();
+    poll(&mut p);
+
+    // `b` closed with no report, as a raw system call closes it; then one
+    // report at a time, each reaped before the next, none naming `b`.
+    drop(b);
+    let mut reports = 0;
+    while world.closed.borrow().is_empty() {
+        assert!(reports < 64, "64 reports went by without finding the close");
+        sim::report_close_fd(i32::MAX);
+        reports += 1;
+        poll(&mut p);
+    }
+    assert_eq!(*world.closed.borrow(), vec![2]);
+    drop(a);
 }
 
 #[test]

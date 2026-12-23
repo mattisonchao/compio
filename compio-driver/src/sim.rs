@@ -730,6 +730,17 @@ thread_local! {
         const { [const { Cell::new(UNKNOWN_FD) }; CLOSE_LOG] };
 }
 
+/// Whether a reap that last saw the close counts `seen` may look at only
+/// the fds reported closed since, now that they are `now`: no close was
+/// reported on a thread with no context entered, and the count on this
+/// thread did not cross a multiple of [`CLOSE_LOG`]. Each such crossing
+/// makes the reap look at every placeholder, so a close that was never
+/// reported (a raw system call the simulator can't see) is still found
+/// within that many reports.
+fn targeted(seen: (u64, u64), now: (u64, u64)) -> bool {
+    seen.1 == now.1 && seen.0 / CLOSE_LOG as u64 == now.0 / CLOSE_LOG as u64
+}
+
 /// Calls `f` with the fd of each close reported on this thread from report
 /// `from` to report `to`, and returns whether they were all known: none
 /// named no fd, and the log still holds them all.
@@ -1116,7 +1127,7 @@ impl FdTable {
             return true;
         }
         let mut named = false;
-        seen.1 == now.1 && closed_since(seen.0, now.0, |closed| named |= closed == fd) && !named
+        targeted(seen, now) && closed_since(seen.0, now.0, |closed| named |= closed == fd) && !named
     }
 
     /// The entry of placeholder `fd`, or `EBADF` if `fd` is not one.
@@ -1190,7 +1201,7 @@ impl FdTable {
                 return None;
             }
             if let Some(seen) = self.seen
-                && seen.1 == now.1
+                && targeted(seen, now)
             {
                 let mut fds = Vec::new();
                 if closed_since(seen.0, now.0, |fd| fds.push(fd)) {
