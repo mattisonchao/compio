@@ -81,3 +81,7 @@ required-features = ["time"]
 [[test]]
 name = "panic"
 required-features = ["time"]
+
+[[test]]
+name = "timeout_order"
+required-features = ["time"]
