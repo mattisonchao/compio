@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-tls"
-version = "0.10.0-dst.5.1"
+version = "0.10.0-dst.5.2"
 description = "Interim fork of compio-tls on the compio-dst crates (compio with simulation hooks), pending upstream; not for general use. TLS adaptor with compio"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net", "tls"]

@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-runtime"
-version = "0.12.6-dst.5.1"
+version = "0.12.6-dst.5.2"
 description = "Interim fork of compio-runtime with simulation hooks, pending upstream; not for general use. High-level runtime for compio"
 categories = ["asynchronous"]
 keywords = ["async", "runtime"]

@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst"
-version = "0.19.2-dst.5.1"
+version = "0.19.2-dst.5.2"
 description = "Interim fork of compio with simulation hooks, pending upstream; not for general use. Completion based async runtime"
 categories = ["asynchronous", "filesystem", "network-programming"]
 keywords = ["async", "fs", "iocp", "io-uring", "net"]

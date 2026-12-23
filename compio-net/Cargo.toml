@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-net"
-version = "0.12.5-dst.5.1"
+version = "0.12.5-dst.5.2"
 description = "Interim fork of compio-net with simulation hooks, pending upstream; not for general use. Networking IO for compio"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net"]
