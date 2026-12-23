@@ -430,6 +430,14 @@ impl Executor {
         count
     }
 
+    /// Whether the executor is dropping a killed task (see
+    /// [`cancel_tagged`](Self::cancel_tagged)): what the task's future drops
+    /// now goes with the task.
+    #[doc(hidden)]
+    pub fn is_reaping(&self) -> bool {
+        self.reaping.get()
+    }
+
     /// Returns the tag that a task spawned now gets.
     ///
     /// This is the tag of the task being polled, inside

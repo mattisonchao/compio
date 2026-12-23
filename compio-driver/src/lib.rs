@@ -220,6 +220,26 @@ impl Proactor {
         }
     }
 
+    /// Cancel an operation whose task was killed with its process (see the
+    /// executor's `cancel_tagged`): as [`cancel`](Self::cancel), but blocking
+    /// work it deferred is dropped without running, as the process's thread
+    /// pool dies with it.
+    #[cfg(sim)]
+    #[doc(hidden)]
+    pub fn cancel_killed<T: OpCode>(&mut self, key: Key<T>) -> Option<BufResult<usize, T>> {
+        instrument!(compio_log::Level::DEBUG, "cancel_killed", ?key);
+        if key.set_cancelled() {
+            return None;
+        }
+        if key.is_unique() && key.has_result() {
+            let (res, buf) = key.take_result().into_parts();
+            Some(BufResult(resume_unwind_io(res), buf))
+        } else {
+            self.driver.cancel_with(key.erase(), false);
+            None
+        }
+    }
+
     /// Cancel an operation with a [`Cancel`] token.
     ///
     /// Returns if a cancellation has been issued.

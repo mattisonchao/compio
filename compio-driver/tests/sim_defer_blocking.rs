@@ -1,6 +1,7 @@
 //! Blocking work deferred by the simulation driver: queued in defer order, run
 //! by the caller outside of the driver, and still run once its op is
-//! cancelled, as a job the thread pool took, with its result discarded.
+//! cancelled, as a job the thread pool took, with its result discarded,
+//! unless the op was killed with its process.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
 use std::{
@@ -118,6 +119,39 @@ fn cancelled_work_still_runs_in_its_turn() {
     assert!(p.pop(a).is_ready());
     assert!(p.pop(d).is_ready());
     assert_eq!(run_blocking(&mut p), 0);
+}
+
+#[test]
+fn work_cancelled_before_its_turn_runs_in_it() {
+    let (_world, _guard, mut p) = setup();
+    let log = Log::default();
+    let a = pending(p.push(logged(&log, 0)));
+    let b = pending(p.push(logged(&log, 1)));
+    let c = pending(p.push(logged(&log, 2)));
+    // Cancelled before the driver offered it: queued where it would have been.
+    assert!(p.cancel(b).is_none());
+    p.poll(Some(Duration::ZERO)).unwrap();
+    assert_eq!(run_blocking(&mut p), 3);
+    assert_eq!(*log.lock().unwrap(), vec![0, 1, 2]);
+    assert!(p.pop(a).is_ready());
+    assert!(p.pop(c).is_ready());
+}
+
+#[test]
+fn work_of_a_killed_op_never_runs() {
+    let (_world, _guard, mut p) = setup();
+    let log = Log::default();
+    let a = pending(p.push(logged(&log, 0)));
+    let b = pending(p.push(logged(&log, 1)));
+    assert!(p.cancel_killed(a).is_none());
+    p.poll(Some(Duration::ZERO)).unwrap();
+    let c = pending(p.push(logged(&log, 2)));
+    p.poll(Some(Duration::ZERO)).unwrap();
+    // Deferred, then killed: dropped from the queue.
+    assert!(p.cancel_killed(c).is_none());
+    assert_eq!(run_blocking(&mut p), 1);
+    assert_eq!(*log.lock().unwrap(), vec![1]);
+    assert!(p.pop(b).is_ready());
 }
 
 #[test]

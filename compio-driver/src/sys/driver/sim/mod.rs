@@ -43,6 +43,14 @@ pub trait OpCode {
     fn run_blocking_sim(&mut self) -> io::Result<usize> {
         unreachable!("the operation did not defer blocking work")
     }
+
+    /// Whether the operation is blocking work, which a driver that defers
+    /// such work always defers. Its work runs although the operation is
+    /// cancelled, as on the thread pool.
+    #[doc(hidden)]
+    fn is_blocking_sim(&self) -> bool {
+        false
+    }
 }
 
 /// What an [`OpCode`] needs to reach the world.
@@ -81,6 +89,8 @@ impl<'b> SimCx<'_, 'b> {
 pub(crate) trait Carry {
     fn operate(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>>;
 
+    fn is_blocking(&self) -> bool;
+
     fn run_blocking(&mut self) -> io::Result<usize>;
 
     unsafe fn set_result(&mut self, _: &io::Result<usize>, _: &crate::Extra);
@@ -89,6 +99,10 @@ pub(crate) trait Carry {
 impl<T: OpCode> Carry for Carrier<T> {
     fn operate(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         self.as_sim().operate_sim(cx)
+    }
+
+    fn is_blocking(&self) -> bool {
+        self.as_sim_ref().is_blocking_sim()
     }
 
     fn run_blocking(&mut self) -> io::Result<usize> {
@@ -202,6 +216,9 @@ pub(crate) struct Driver {
     // still runs in its turn, as a pool job already handed to a thread does,
     // and its result is discarded.
     orphans: IdMap<u64, ErasedKey>,
+    // Blocking ops cancelled before the driver offered them: their work is
+    // deferred in the round that reaches them, as it would have been.
+    unoffered: IdMap<u64, ErasedKey>,
 }
 
 impl Driver {
@@ -217,6 +234,7 @@ impl Driver {
             defer_blocking: false,
             deferred: VecDeque::new(),
             orphans: IdMap::default(),
+            unoffered: IdMap::default(),
         })
     }
 
@@ -233,13 +251,24 @@ impl Driver {
     }
 
     pub fn cancel(&mut self, key: ErasedKey) {
+        self.cancel_with(key, true);
+    }
+
+    /// Cancel an op. With `keep_work`, its blocking work, deferred or about to
+    /// be, still runs in its turn, as on the thread pool, which took the job
+    /// when the op was pushed: only the op sees the cancel. Without, as for
+    /// the task of a killed process, the work is dropped and never runs.
+    pub fn cancel_with(&mut self, key: ErasedKey, keep_work: bool) {
         let id = key.borrow().extra().0.op_id();
         if let Some(op) = self.ops.remove(&id) {
-            // The blocking work of a cancelled op still runs in its turn, as on
-            // the thread pool, which has already taken the job: only the op
-            // sees the cancel.
-            if op.deferred {
+            if op.deferred && keep_work {
                 self.orphans.insert(id, op.key.clone());
+            } else if op.deferred {
+                self.deferred.retain(|&d| d != id);
+            } else if keep_work && self.defer_blocking && op.key.borrow().carrier.is_blocking() {
+                // Not offered yet: its work is queued when the op's turn
+                // comes, where it would have been.
+                self.unoffered.insert(id, op.key.clone());
             }
             self.ctx.world().cancel(OpId::new(id));
             self.cancelled.push(Entry::new(
@@ -314,6 +343,11 @@ impl Driver {
                 continue;
             }
             let Some(op) = self.ops.get(&id) else {
+                // A blocking op cancelled before its turn: defer its work now.
+                if let Some(key) = self.unoffered.remove(&id) {
+                    self.orphans.insert(id, key);
+                    self.deferred.push_back(id);
+                }
                 continue;
             };
             if op.deferred {
@@ -401,6 +435,7 @@ impl Drop for Driver {
             .chain(
                 std::mem::take(&mut self.orphans)
                     .into_iter()
+                    .chain(std::mem::take(&mut self.unoffered))
                     .map(|(id, key)| (id, None, Some(key))),
             )
             .collect();

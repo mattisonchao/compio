@@ -15,6 +15,10 @@ where
 {
     type Control = ();
 
+    fn is_blocking_sim(&self) -> bool {
+        true
+    }
+
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         if cx.defer_blocking() {
             return Poll::Pending;
@@ -40,6 +44,10 @@ where
     F: (FnOnce(&S) -> BufResult<usize, D>) + std::marker::Send + 'static,
 {
     type Control = ();
+
+    fn is_blocking_sim(&self) -> bool {
+        true
+    }
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         if cx.defer_blocking() {
@@ -67,6 +75,10 @@ where
     F: (FnOnce(&S1, &S2) -> BufResult<usize, D>) + std::marker::Send + 'static,
 {
     type Control = ();
+
+    fn is_blocking_sim(&self) -> bool {
+        true
+    }
 
     fn operate_sim(&mut self, cx: &SimCx<'_, '_>) -> Poll<io::Result<usize>> {
         if cx.defer_blocking() {

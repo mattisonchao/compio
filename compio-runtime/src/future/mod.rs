@@ -52,6 +52,20 @@ fn submit_raw<T: OpCode + 'static>(
     }
 }
 
+/// Cancel the op of a future that is dropped before it completes. With
+/// `--cfg compio_sim`, the op of a task killed with its process (the executor
+/// reaps it) drops the blocking work it deferred, as the process's thread
+/// pool dies with it; any other cancelled op's work still runs, as on the
+/// thread pool.
+pub(crate) fn cancel_dropped<T: OpCode>(driver: &std::cell::RefCell<Proactor>, key: Key<T>) {
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    if crate::Runtime::try_with_current(|rt| rt.executor.is_reaping()).unwrap_or(false) {
+        driver.borrow_mut().cancel_killed(key);
+        return;
+    }
+    driver.borrow_mut().cancel(key);
+}
+
 mod combinator;
 #[allow(clippy::module_inception)]
 mod future;

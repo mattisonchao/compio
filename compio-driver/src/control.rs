@@ -124,6 +124,11 @@ impl<T: OpCode> Carrier<T> {
         &mut self.op
     }
 
+    #[cfg(sim)]
+    pub fn as_sim_ref(&self) -> &T {
+        &self.op
+    }
+
     #[cfg(windows)]
     pub fn as_iocp(&self) -> (&T, &<T as OpCode>::Control) {
         (&self.op, &self.control)
