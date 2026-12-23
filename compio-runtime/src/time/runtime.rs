@@ -85,6 +85,13 @@ impl TimerRuntime {
         self.wheel.remove(key);
     }
 
+    /// The deadline of the first timer, which [`min_timeout`](Self::min_timeout)
+    /// measures from now and [`is_due_at`](Self::is_due_at) compares with.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    pub fn first_deadline(&self) -> Option<Instant> {
+        self.wheel.first_key_value().map(|(key, _)| key.deadline)
+    }
+
     /// Get the minimum timeout duration for the next poll.
     pub fn min_timeout(&self) -> Option<Duration> {
         self.wheel.first_key_value().map(|(key, _)| {

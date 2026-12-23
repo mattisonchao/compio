@@ -94,3 +94,27 @@ fn a_wake_from_another_thread_needs_a_poll() {
     poll(&mut p);
     assert!(!p.needs_poll(), "taken");
 }
+
+#[test]
+fn whether_a_reap_is_due_is_shared_by_the_drivers_of_a_context() {
+    let _serial = serial();
+    let context = SimContext::new(Rc::new(World)).unwrap();
+    context.closes_are_reported();
+    let _guard = context.enter();
+    let mut a = Proactor::new().unwrap();
+    let b = Proactor::new().unwrap();
+    assert!(sim::reap_due(), "the first reap looks at every placeholder");
+    poll(&mut a);
+    assert!(
+        !sim::reap_due() && !b.needs_poll(),
+        "one driver reaped for both"
+    );
+
+    let fd: OwnedFd = sim::new_socket(libc::AF_INET, libc::SOCK_STREAM, 0).unwrap();
+    let raw = fd.as_raw_fd();
+    drop(fd);
+    sim::report_close_fd(raw);
+    assert!(sim::reap_due() && b.needs_poll() && a.needs_poll());
+    poll(&mut a);
+    assert!(!sim::reap_due() && !b.needs_poll());
+}

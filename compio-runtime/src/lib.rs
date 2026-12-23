@@ -455,6 +455,25 @@ impl Runtime {
         self.driver.borrow().set_wake_hook(hook)
     }
 
+    /// The deadline of this runtime's first timer, on its
+    /// [clock](RuntimeBuilder::clock): what
+    /// [`current_timeout`](Self::current_timeout) measures from now, and what
+    /// [`needs_poll_at`](Self::needs_poll_at) finds due once `now` reaches it.
+    /// A simulator keeps its runtimes' deadlines in a heap instead of asking
+    /// each of them at every step.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn first_timer_deadline(&self) -> Option<std::time::Instant> {
+        #[cfg(feature = "time")]
+        return self
+            .timer_runtime
+            .borrow()
+            .first_deadline()
+            .map(time::Instant::into_std);
+        #[cfg(not(feature = "time"))]
+        None
+    }
+
     /// [`needs_poll`](Self::needs_poll), with the time `now` that the
     /// runtime's [clock](RuntimeBuilder::clock) reads: a simulator that asks
     /// many runtimes sharing one clock reads it once, not once per runtime.

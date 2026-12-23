@@ -799,6 +799,16 @@ fn closes_reported() -> (u64, u64) {
     )
 }
 
+/// Whether a driver of the context entered on this thread would look for
+/// closed placeholders at its next poll, which is part of what
+/// `Proactor::needs_poll` asks. The context's drivers share it, so it is
+/// the same for each of them until one polls: a simulator asks it once, not
+/// once per driver. `false` with no context entered.
+#[doc(hidden)]
+pub fn reap_due() -> bool {
+    current().is_some_and(|ctx| ctx.reap_due())
+}
+
 /// Report that an fd which may be a placeholder was just closed, for a
 /// context that [expects reports](SimContext::closes_are_reported).
 ///
