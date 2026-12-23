@@ -97,6 +97,10 @@ pub struct Executor {
     reaping: Cell<bool>,
     /// Whether `cancel_tagged` marked tasks that have not been dropped yet.
     doomed: Cell<bool>,
+    /// What a simulator hears of each spawn: see
+    /// [`set_spawn_hook`](Self::set_spawn_hook).
+    #[cfg(compio_sim)]
+    spawn_hook: SpawnHook,
 }
 
 /// Configuration for [`Executor`].
@@ -246,6 +250,8 @@ impl Executor {
             current_tag: Cell::new(TaskTag::NONE),
             reaping: Cell::new(false),
             doomed: Cell::new(false),
+            #[cfg(compio_sim)]
+            spawn_hook: SpawnHook::default(),
         }
     }
 
@@ -279,6 +285,10 @@ impl Executor {
             self.reaping.get(),
         );
 
+        #[cfg(compio_sim)]
+        if let Some(hook) = self.spawn_hook.0.get() {
+            hook();
+        }
         JoinHandle::new(task)
     }
 
@@ -430,6 +440,17 @@ impl Executor {
         count
     }
 
+    /// Calls `hook` after each spawn, which queues the task without waking
+    /// the [waker](ExecutorConfig::waker): a simulator that keeps track of
+    /// the executors with tasks queued hears of every one this way, as it
+    /// hears of wakes from the waker. Set once; returns whether this call
+    /// set it.
+    #[cfg(compio_sim)]
+    #[doc(hidden)]
+    pub fn set_spawn_hook(&self, hook: Box<dyn Fn()>) -> bool {
+        self.spawn_hook.0.set(hook).is_ok()
+    }
+
     /// Whether the executor is dropping a killed task (see
     /// [`cancel_tagged`](Self::cancel_tagged)): what the task's future drops
     /// now goes with the task.
@@ -548,5 +569,19 @@ impl Drop for Executor {
 impl Default for Executor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A simulator's spawn hook, once set.
+#[cfg(compio_sim)]
+#[derive(Default)]
+struct SpawnHook(std::cell::OnceCell<Box<dyn Fn()>>);
+
+#[cfg(compio_sim)]
+impl Debug for SpawnHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SpawnHook")
+            .field(&self.0.get().is_some())
+            .finish()
     }
 }

@@ -145,3 +145,17 @@ fn a_remote_wake_that_waited_for_a_full_queue_wakes_the_driver_after_its_push() 
     exe.tick();
     assert!(tasks.iter().all(|t| t.is_finished()));
 }
+
+#[test]
+fn a_spawn_is_heard_by_the_spawn_hook() {
+    let exe = Executor::new();
+    let spawned = std::rc::Rc::new(std::cell::Cell::new(0));
+    let s = spawned.clone();
+    assert!(exe.set_spawn_hook(Box::new(move || s.set(s.get() + 1))));
+    assert!(!exe.set_spawn_hook(Box::new(|| {})), "set once");
+    let task = exe.spawn(async {});
+    assert_eq!(spawned.get(), 1);
+    assert!(exe.has_task());
+    exe.tick();
+    assert!(task.is_finished());
+}
