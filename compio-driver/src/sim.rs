@@ -715,9 +715,40 @@ pub fn handle_of(fd: RawFd) -> io::Result<SimHandle> {
     current_or_err()?.handle(fd)
 }
 
+/// How many of the latest closes reported on a thread it remembers by fd.
+const CLOSE_LOG: usize = 64;
+
+/// The fd of a report that named none: whoever reads it looks at every fd.
+const UNKNOWN_FD: RawFd = -1;
+
 thread_local! {
     // Closes reported on this thread, while a context was entered.
     static CLOSES: Cell<u64> = const { Cell::new(0) };
+    // The fd each of the last `CLOSE_LOG` of them named, report `n` at
+    // `n % CLOSE_LOG`.
+    static CLOSED_FDS: [Cell<RawFd>; CLOSE_LOG] =
+        const { [const { Cell::new(UNKNOWN_FD) }; CLOSE_LOG] };
+}
+
+/// Calls `f` with the fd of each close reported on this thread from report
+/// `from` to report `to`, and returns whether they were all known: none
+/// named no fd, and the log still holds them all.
+fn closed_since(from: u64, to: u64, mut f: impl FnMut(RawFd)) -> bool {
+    let n = to.wrapping_sub(from);
+    if n > CLOSE_LOG as u64 {
+        return false;
+    }
+    CLOSED_FDS
+        .try_with(|log| {
+            (0..n).all(|i| {
+                let fd = log[(from.wrapping_add(i) % CLOSE_LOG as u64) as usize].get();
+                if fd != UNKNOWN_FD {
+                    f(fd);
+                }
+                fd != UNKNOWN_FD
+            })
+        })
+        .unwrap_or(false)
 }
 
 // Closes reported on threads with no context entered: any context may own
@@ -743,14 +774,37 @@ fn closes_reported() -> (u64, u64) {
 /// It never panics, so a libc hook may call it at any time, even while the
 /// thread is torn down.
 pub fn report_close() {
+    report(UNKNOWN_FD);
+}
+
+/// Report that `fd`, which may be a placeholder, was just closed: as
+/// [`report_close`], but the driver then looks only at `fd` (and at the
+/// other fds reported), not at every placeholder.
+///
+/// It never panics, as [`report_close`].
+pub fn report_close_fd(fd: RawFd) {
+    report(fd);
+}
+
+fn report(fd: RawFd) {
     // A context that is being entered or left counts as none: a context
-    // on another thread may own the fd.
+    // on another thread may own the fd. The fd is logged before the count
+    // moves on, so a count always covers a logged fd.
     let local = CONTEXT
         .try_with(|slot| slot.try_borrow().is_ok_and(|slot| slot.is_some()))
         .unwrap_or(false)
         && CLOSES
-            .try_with(|count| count.set(count.get().wrapping_add(1)))
-            .is_ok();
+            .try_with(|count| {
+                let n = count.get();
+                let logged = CLOSED_FDS
+                    .try_with(|log| log[(n % CLOSE_LOG as u64) as usize].set(fd))
+                    .is_ok();
+                if logged {
+                    count.set(n.wrapping_add(1));
+                }
+                logged
+            })
+            .unwrap_or(false);
     if !local {
         FOREIGN_CLOSES.fetch_add(1, Ordering::Release);
     }
@@ -1047,16 +1101,33 @@ impl FdTable {
         })
     }
 
+    /// Whether `fd` is known to be open still without looking: closes are
+    /// reported, and none was since the last reap, or none of those reported
+    /// names `fd`.
+    fn unclosed(&self, fd: RawFd) -> bool {
+        if !self.closes_reported {
+            return false;
+        }
+        let now = closes_reported();
+        let Some(seen) = self.seen else {
+            return false;
+        };
+        if seen == now {
+            return true;
+        }
+        let mut named = false;
+        seen.1 == now.1 && closed_since(seen.0, now.0, |closed| named |= closed == fd) && !named
+    }
+
     /// The entry of placeholder `fd`, or `EBADF` if `fd` is not one.
     ///
     /// The entry of a placeholder the program closed stays until the next
     /// reap, and by then its number may name another file. So an entry only
     /// counts while its number still names its pipe, which is not looked at
-    /// when no close can have happened since the last reap.
+    /// when it is known to be open still (see `unclosed`).
     fn entry(&self, fd: RawFd) -> io::Result<&FdEntry> {
         let entry = self.entries.get(&fd).ok_or_else(ebadf)?;
-        let reaped = self.closes_reported && self.seen == Some(closes_reported());
-        if reaped || pipe_of(fd) == Some(entry.pipe) {
+        if self.unclosed(fd) || pipe_of(fd) == Some(entry.pipe) {
             Ok(entry)
         } else {
             Err(ebadf())
@@ -1110,22 +1181,45 @@ impl FdTable {
     /// somewhere: a process forked on any thread holds a copy of every fd
     /// until it execs, for a time no simulation controls.
     fn reap(&mut self) -> Option<(Vec<FdEntry>, Vec<SimHandle>)> {
+        // The fds reported closed since the last reap, when they are known:
+        // only those need a look.
+        let mut reported = None;
         if self.closes_reported {
             let now = closes_reported();
             if self.stale.is_empty() && self.seen == Some(now) {
                 return None;
+            }
+            if let Some(seen) = self.seen
+                && seen.1 == now.1
+            {
+                let mut fds = Vec::new();
+                if closed_since(seen.0, now.0, |fd| fds.push(fd)) {
+                    fds.sort_unstable();
+                    fds.dedup();
+                    reported = Some(fds);
+                }
             }
             // Taken before looking, so a close reported while we look is
             // looked at again next time.
             self.seen = Some(now);
         }
         let mut closed = std::mem::take(&mut self.stale);
-        let gone: Vec<RawFd> = self
-            .entries
-            .iter()
-            .filter(|&(&raw, entry)| pipe_of(raw) != Some(entry.pipe))
-            .map(|(&raw, _)| raw)
-            .collect();
+        let gone: Vec<RawFd> = match reported {
+            Some(fds) => fds
+                .into_iter()
+                .filter(|raw| {
+                    self.entries
+                        .get(raw)
+                        .is_some_and(|entry| pipe_of(*raw) != Some(entry.pipe))
+                })
+                .collect(),
+            None => self
+                .entries
+                .iter()
+                .filter(|&(&raw, entry)| pipe_of(raw) != Some(entry.pipe))
+                .map(|(&raw, _)| raw)
+                .collect(),
+        };
         for raw in gone {
             if let Some(entry) = self.entries.remove(&raw) {
                 closed.push(entry);
