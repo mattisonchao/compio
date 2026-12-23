@@ -1034,8 +1034,23 @@ impl Context {
         Ok(())
     }
 
+    /// The fd the driver offers for polling. Nothing is registered on it,
+    /// so it is made only when first asked for, and then kept for the
+    /// driver's life: a caller always sees the same number. A simulation
+    /// that never asks saves the `epoll_create1` and the `close`.
+    ///
+    /// # Panics
+    ///
+    /// If the fd cannot be made (no fd is left) when first asked for.
     pub(crate) fn epoll_fd(&self) -> RawFd {
-        self.fds.borrow().epoll.as_raw_fd()
+        let mut fds = self.fds.borrow_mut();
+        let epoll = fds.epoll.get_or_insert_with(|| {
+            let fd = crate::syscall!(libc::epoll_create1(libc::EPOLL_CLOEXEC))
+                .unwrap_or_else(|e| panic!("compio-dst: cannot make the driver's epoll fd: {e}"));
+            // SAFETY: `epoll_create1` returned a new fd.
+            unsafe { OwnedFd::from_raw_fd(fd as RawFd) }
+        });
+        epoll.as_raw_fd()
     }
 }
 
@@ -1086,8 +1101,9 @@ fn pipe_of(fd: RawFd) -> Option<(libc::dev_t, libc::ino_t)> {
 }
 
 struct FdTable {
-    // Nothing is registered on it: it is the fd the driver offers for polling.
-    epoll: OwnedFd,
+    // The fd the driver offers for polling, made when first asked for; see
+    // `Context::epoll_fd`.
+    epoll: Option<OwnedFd>,
     entries: IdMap<RawFd, FdEntry>,
     // How many entries, in `entries` and `stale`, each handle has.
     counts: IdMap<SimHandle, usize>,
@@ -1105,11 +1121,8 @@ struct FdTable {
 
 impl FdTable {
     fn new() -> io::Result<Self> {
-        let epoll = crate::syscall!(libc::epoll_create1(libc::EPOLL_CLOEXEC))?;
-        // SAFETY: `epoll_create1` returned a new fd.
-        let epoll = unsafe { OwnedFd::from_raw_fd(epoll as RawFd) };
         Ok(Self {
-            epoll,
+            epoll: None,
             entries: IdMap::default(),
             counts: IdMap::default(),
             stale: Vec::new(),
