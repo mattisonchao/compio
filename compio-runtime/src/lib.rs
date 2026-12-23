@@ -434,6 +434,15 @@ impl Runtime {
         self.driver.borrow().needs_poll() || self.timer_due()
     }
 
+    /// The flag the executor sets whenever
+    /// [`has_scheduled_tasks`](Self::has_scheduled_tasks) may have turned
+    /// true; see `Executor::became_ready`.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn became_ready(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.executor.became_ready()
+    }
+
     /// Whether a timer is due, which [`poll_with`](Self::poll_with) wakes.
     #[cfg(all(compio_sim, target_os = "linux"))]
     fn timer_due(&self) -> bool {

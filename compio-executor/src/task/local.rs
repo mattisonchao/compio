@@ -59,6 +59,7 @@ impl<'a> Local<'a> {
         trace!(id = ?self.header().id, "Scheduling self");
 
         queue.make_hot(self.header().id);
+        shared.note_ready();
 
         if let Some(ref waker) = shared.waker {
             waker.wake_by_ref()

@@ -195,9 +195,24 @@ pub(crate) struct Shared {
     sync: ArrayQueue<TaskId>,
     pending: AtomicUsize,
     queue: SendWrapper<TaskQueue>,
+    /// Set whenever [`Executor::has_task`] may have turned true; see
+    /// [`Executor::became_ready`].
+    #[cfg(compio_sim)]
+    became_ready: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Shared {
+    /// Note that [`Executor::has_task`] may have turned true: after a task
+    /// was made runnable, a wake from another thread was pushed, or tasks
+    /// were doomed. `Release`, so that a simulator that reads the flag with
+    /// `Acquire` then sees the change.
+    #[inline]
+    pub(crate) fn note_ready(&self) {
+        #[cfg(compio_sim)]
+        self.became_ready
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// Drain all pending cross-thread wakes into the local hot `queue`.
     ///
     /// Skips the expensive [`ArrayQueue::pop`] entirely when nothing has been
@@ -238,6 +253,8 @@ impl Executor {
                 config.scheduler.as_ref().map(SchedulerFactory::build),
                 config.on_unobserved_panic.clone(),
             )),
+            #[cfg(compio_sim)]
+            became_ready: Arc::default(),
         }));
 
         Self {
@@ -278,6 +295,7 @@ impl Executor {
             self.current_tag.get(),
             self.reaping.get(),
         );
+        shared.note_ready();
 
         JoinHandle::new(task)
     }
@@ -422,6 +440,7 @@ impl Executor {
         let count = self.queue().doom_tagged(tag);
         if count != 0 {
             self.doomed.set(true);
+            self.shared().note_ready();
             if let Some(waker) = &self.shared().waker {
                 // Get a driver that is waiting for I/O to tick again.
                 waker.wake_by_ref();
@@ -483,6 +502,21 @@ impl Executor {
     #[doc(hidden)]
     pub fn has_task(&self) -> bool {
         self.doomed.get() || self.queue().has_hot() || self.has_remote_wakes()
+    }
+
+    /// A flag this executor sets whenever [`has_task`](Self::has_task) may
+    /// have turned true: a task was spawned or woken, a wake from another
+    /// thread was pushed, or tasks were doomed. Only the caller clears it.
+    ///
+    /// A simulator that drives many runtimes keeps the set of those that
+    /// may have tasks from it instead of asking each: it clears the flag,
+    /// then asks `has_task`, and asks again only once the flag is set again.
+    /// Between a `false` from `has_task` and the next change that makes it
+    /// true, the flag is set, so no runtime with a task is missed.
+    #[cfg(compio_sim)]
+    #[doc(hidden)]
+    pub fn became_ready(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.shared().became_ready.clone()
     }
 
     /// Whether a wake from another thread waits in the sync queue.

@@ -73,6 +73,8 @@ impl<'a> Remote<'a> {
                 crate::yield_now()
             }
         }
+        // After the push: a simulator that sees the flag sees the wake.
+        shared.note_ready();
         if !notified && let Some(ref waker) = shared.waker {
             waker.wake_by_ref();
         }
