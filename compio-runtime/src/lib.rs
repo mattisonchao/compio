@@ -221,6 +221,9 @@ impl Runtime {
     /// their [`JoinHandle`]s return [`JoinError::Cancelled`]. See
     /// [`Executor::cancel_tagged`](compio_executor::Executor::cancel_tagged).
     pub fn cancel_tagged(&self, tag: TaskTag) -> usize {
+        // With the process go the blocking closures its tasks gave up on.
+        #[cfg(all(compio_sim, target_os = "linux"))]
+        self.driver.borrow_mut().forget_tagged(tag.0);
         self.executor.cancel_tagged(tag)
     }
 

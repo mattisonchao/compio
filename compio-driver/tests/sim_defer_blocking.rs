@@ -155,6 +155,38 @@ fn work_of_a_killed_op_never_runs() {
 }
 
 #[test]
+fn a_token_cancel_completes_once_the_work_has_run() {
+    for (offered, pop_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (_world, _guard, mut p) = setup();
+        let log = Log::default();
+        let key = pending(p.push(logged(&log, 1)));
+        if offered {
+            p.poll(Some(Duration::ZERO)).unwrap();
+        }
+        // The caller keeps the key: the token cancels it.
+        let token = p.register_cancel(&key);
+        assert!(p.cancel_token(token));
+        p.poll(Some(Duration::ZERO)).unwrap();
+        let key = if pop_first {
+            // Not complete while its work waits.
+            match p.pop(key) {
+                PushEntry::Pending(key) => key,
+                PushEntry::Ready(_) => panic!("completed before its work ran"),
+            }
+        } else {
+            key
+        };
+        assert_eq!(run_blocking(&mut p), 1, "offered {offered}");
+        let PushEntry::Ready(BufResult(res, op)) = p.pop(key) else {
+            panic!("not complete once its work ran");
+        };
+        assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::ECANCELED));
+        assert_eq!(compio_buf::IntoInner::into_inner(op), 1);
+        assert_eq!(*log.lock().unwrap(), vec![1]);
+    }
+}
+
+#[test]
 fn a_cancelled_job_that_panics_is_discarded() {
     let (_world, _guard, mut p) = setup();
     let key = pending(p.push(Asyncify::new(|| -> BufResult<usize, ()> {

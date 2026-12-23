@@ -240,6 +240,23 @@ impl Proactor {
         }
     }
 
+    /// Tag the operations pushed from now on with `tag`, the tag of the task
+    /// that pushes them, for [`forget_tagged`](Self::forget_tagged).
+    #[cfg(sim)]
+    #[doc(hidden)]
+    pub fn set_push_tag(&mut self, tag: u64) {
+        self.driver.set_push_tag(tag)
+    }
+
+    /// The tasks tagged `tag` were killed with their process: drop, without
+    /// running it, the blocking work their cancelled operations left queued,
+    /// as the process's thread pool dies with it.
+    #[cfg(sim)]
+    #[doc(hidden)]
+    pub fn forget_tagged(&mut self, tag: u64) {
+        self.driver.forget_tagged(tag)
+    }
+
     /// Cancel an operation with a [`Cancel`] token.
     ///
     /// Returns if a cancellation has been issued.

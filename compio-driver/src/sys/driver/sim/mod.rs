@@ -154,6 +154,12 @@ struct Pending {
     waker: Waker,
     // The op waits in `Driver::deferred` for its blocking work to run.
     deferred: bool,
+    // The tag of the task that pushed it (see `Driver::set_push_tag`).
+    tag: u64,
+    // Cancelled with its blocking work kept: the work runs in its turn, and
+    // the op then completes with `ECANCELED`. The number orders the cancel
+    // among the others, for `drop`.
+    cancelled: Option<u64>,
 }
 
 /// The blocking work of an operation, handed out by
@@ -206,19 +212,17 @@ pub(crate) struct Driver {
     // rounds so a round does not allocate.
     round: Vec<u64>,
     seen: HashSet<u64, BuildHasherDefault<IdHasher>>,
-    // Results of cancelled ops, delivered in the next poll.
-    cancelled: Vec<Entry>,
+    // Results of cancelled ops, delivered in the next poll, each with the
+    // number of its cancel.
+    cancelled: Vec<(u64, Entry)>,
+    // Cancels so far, to order them.
+    cancels: u64,
+    // The tag of the ops pushed now.
+    push_tag: u64,
     // Whether blocking work is deferred rather than run inline.
     defer_blocking: bool,
     // Ops whose blocking work waits to be taken, in defer order.
     deferred: VecDeque<u64>,
-    // Ops cancelled while their blocking work waited in `deferred`: the work
-    // still runs in its turn, as a pool job already handed to a thread does,
-    // and its result is discarded.
-    orphans: IdMap<u64, ErasedKey>,
-    // Blocking ops cancelled before the driver offered them: their work is
-    // deferred in the round that reaches them, as it would have been.
-    unoffered: IdMap<u64, ErasedKey>,
 }
 
 impl Driver {
@@ -231,10 +235,10 @@ impl Driver {
             seen: HashSet::default(),
             fresh: Vec::new(),
             cancelled: Vec::new(),
+            cancels: 0,
+            push_tag: 0,
             defer_blocking: false,
             deferred: VecDeque::new(),
-            orphans: IdMap::default(),
-            unoffered: IdMap::default(),
         })
     }
 
@@ -254,27 +258,66 @@ impl Driver {
         self.cancel_with(key, true);
     }
 
-    /// Cancel an op. With `keep_work`, its blocking work, deferred or about to
-    /// be, still runs in its turn, as on the thread pool, which took the job
-    /// when the op was pushed: only the op sees the cancel. Without, as for
-    /// the task of a killed process, the work is dropped and never runs.
+    /// Cancel an op. With `keep_work`, the blocking work of an op that has it,
+    /// deferred or about to be, still runs in its turn, as on the thread
+    /// pool, which took the job when the op was pushed: the op stays pending
+    /// and completes with `ECANCELED` once the work has run, its result
+    /// discarded. Without, as for the task of a killed process, the work is
+    /// dropped and never runs.
     pub fn cancel_with(&mut self, key: ErasedKey, keep_work: bool) {
         let id = key.borrow().extra().0.op_id();
-        if let Some(op) = self.ops.remove(&id) {
-            if op.deferred && keep_work {
-                self.orphans.insert(id, op.key.clone());
-            } else if op.deferred {
-                self.deferred.retain(|&d| d != id);
-            } else if keep_work && self.defer_blocking && op.key.borrow().carrier.is_blocking() {
-                // Not offered yet: its work is queued when the op's turn
-                // comes, where it would have been.
-                self.unoffered.insert(id, op.key.clone());
+        let Some(op) = self.ops.get_mut(&id) else {
+            return;
+        };
+        let blocking =
+            op.deferred || (self.defer_blocking && op.key.borrow().carrier.is_blocking());
+        if keep_work && blocking {
+            if op.cancelled.is_none() {
+                op.cancelled = Some(self.cancels);
+                self.cancels += 1;
+                self.ctx.world().cancel(OpId::new(id));
             }
-            self.ctx.world().cancel(OpId::new(id));
-            self.cancelled.push(Entry::new(
-                op.key,
-                Err(io::Error::from_raw_os_error(libc::ECANCELED)),
-            ));
+            return;
+        }
+        let op = self.ops.remove(&id).expect("op is pending");
+        if op.deferred {
+            self.deferred.retain(|&d| d != id);
+        }
+        // An op whose cancel already reached the world is not cancelled again.
+        let seq = match op.cancelled {
+            Some(seq) => seq,
+            None => {
+                self.ctx.world().cancel(OpId::new(id));
+                self.cancels += 1;
+                self.cancels - 1
+            }
+        };
+        self.cancelled.push((
+            seq,
+            Entry::new(op.key, Err(io::Error::from_raw_os_error(libc::ECANCELED))),
+        ));
+    }
+
+    /// Tag the ops pushed from now on with `tag`, the tag of the task that
+    /// pushes them.
+    pub fn set_push_tag(&mut self, tag: u64) {
+        self.push_tag = tag;
+    }
+
+    /// The tasks tagged `tag` were killed with their process: the blocking
+    /// work of their cancelled ops, still waiting, is dropped without
+    /// running, as the process's thread pool dies with it.
+    pub fn forget_tagged(&mut self, tag: u64) {
+        let mut ids: Vec<u64> = self
+            .ops
+            .iter()
+            .filter(|(_, op)| op.tag == tag && op.cancelled.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            let key = self.ops.get(&id).expect("op is pending").key.clone();
+            self.cancel_with(key, false);
         }
     }
 
@@ -292,6 +335,8 @@ impl Driver {
                 key,
                 waker,
                 deferred: false,
+                tag: self.push_tag,
+                cancelled: None,
             },
         );
         self.fresh.push(id);
@@ -306,7 +351,7 @@ impl Driver {
         instrument!(compio_log::Level::TRACE, "poll", ?timeout);
         self.ctx.reap()?;
         let mut busy = false;
-        for entry in self.cancelled.drain(..) {
+        for (_, entry) in self.cancelled.drain(..) {
             entry.notify();
             busy = true;
         }
@@ -343,11 +388,6 @@ impl Driver {
                 continue;
             }
             let Some(op) = self.ops.get(&id) else {
-                // A blocking op cancelled before its turn: defer its work now.
-                if let Some(key) = self.unoffered.remove(&id) {
-                    self.orphans.insert(id, key);
-                    self.deferred.push_back(id);
-                }
                 continue;
             };
             if op.deferred {
@@ -394,21 +434,23 @@ impl Driver {
 
     pub fn take_blocking(&mut self) -> Option<BlockingJob> {
         let id = self.deferred.pop_front()?;
-        let key = match self.ops.get(&id) {
-            Some(op) => op.key.clone(),
-            None => self
-                .orphans
-                .remove(&id)
-                .expect("a deferred op is pending or cancelled"),
-        };
-        Some(BlockingJob { id, key })
+        let op = self.ops.get(&id).expect("a deferred op is pending");
+        Some(BlockingJob {
+            id,
+            key: op.key.clone(),
+        })
     }
 
     pub fn finish_blocking(&mut self, done: BlockingDone) {
-        // Gone if the op was cancelled before or while its work ran: the
-        // result is discarded, a panic too, as the thread pool does.
+        // Gone if the op was cancelled for good while its work ran. An op
+        // cancelled with its work kept completes with `ECANCELED`: the result
+        // is discarded, a panic too, as the thread pool does.
         if let Some(op) = self.ops.remove(&done.id) {
-            Entry::new(op.key, done.res).notify();
+            let res = match op.cancelled {
+                Some(_) => Err(io::Error::from_raw_os_error(libc::ECANCELED)),
+                None => done.res,
+            };
+            Entry::new(op.key, res).notify();
         }
     }
 
@@ -426,26 +468,31 @@ impl AsRawFd for Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         // In id order, each op dropped just before its cancel: dropping an op
-        // may close its fds, which the world can see. A cancelled op whose
-        // blocking work still waits is dropped in its place too, without
-        // running the work; the world saw its cancel already.
-        let mut ops: Vec<(u64, Option<Pending>, Option<ErasedKey>)> = std::mem::take(&mut self.ops)
+        // may close its fds, which the world can see. The ops cancelled
+        // already go after them, in the order of their cancels, as their
+        // results waiting for the next poll do, without running blocking work
+        // they kept; the world saw their cancels.
+        let (mut live, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ops)
             .into_iter()
-            .map(|(id, op)| (id, Some(op), None))
+            .partition(|(_, op)| op.cancelled.is_none());
+        live.sort_unstable_by_key(|&(id, _)| id);
+        for (id, op) in live {
+            drop(op);
+            self.ctx.world().cancel(OpId::new(id));
+        }
+        let mut cancelled: Vec<(u64, Option<Pending>, Option<Entry>)> = kept
+            .into_iter()
+            .map(|(_, op)| (op.cancelled.expect("kept"), Some(op), None))
             .chain(
-                std::mem::take(&mut self.orphans)
+                std::mem::take(&mut self.cancelled)
                     .into_iter()
-                    .chain(std::mem::take(&mut self.unoffered))
-                    .map(|(id, key)| (id, None, Some(key))),
+                    .map(|(seq, entry)| (seq, None, Some(entry))),
             )
             .collect();
-        ops.sort_unstable_by_key(|&(id, ..)| id);
-        for (id, op, orphan) in ops {
-            drop(orphan);
-            if let Some(op) = op {
-                drop(op);
-                self.ctx.world().cancel(OpId::new(id));
-            }
+        cancelled.sort_unstable_by_key(|&(seq, ..)| seq);
+        for (_, op, entry) in cancelled {
+            drop(op);
+            drop(entry);
         }
     }
 }

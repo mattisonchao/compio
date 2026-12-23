@@ -46,6 +46,10 @@ fn submit_raw<T: OpCode + 'static>(
     op: T,
     extra: Option<Extra>,
 ) -> PushEntry<Key<T>, BufResult<usize, T>> {
+    // The op carries the tag of the task that pushes it, so the blocking work
+    // of a cancelled op dies with a killed process.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    driver.set_push_tag(crate::Runtime::try_with_current(|rt| rt.current_tag().0).unwrap_or(0));
     match extra {
         Some(e) => driver.push_with_extra(op, e),
         None => driver.push(op),

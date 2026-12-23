@@ -128,3 +128,67 @@ fn a_killed_task_runs_no_closure_it_submitted() {
     });
     assert_eq!(*log.lock().unwrap(), vec![2]);
 }
+
+thread_local! {
+    static TOKEN: RefCell<Option<compio_runtime::CancelToken>> = const { RefCell::new(None) };
+}
+
+/// The result of an Asyncify op that pushes `n` to `log`, awaited with
+/// `token`: its errno, and its data if the closure ran.
+async fn asyncify_with(log: Log, n: u32, token: compio_runtime::CancelToken) -> (Option<i32>, u32) {
+    use compio_runtime::FutureExt;
+    let op = compio_driver::op::Asyncify::new(move || {
+        log.lock().unwrap().push(n);
+        compio_buf::BufResult(Ok(0), n)
+    });
+    let compio_buf::BufResult(res, op) = compio_runtime::submit(op).with_cancel(token).await;
+    (
+        res.err().and_then(|e| e.raw_os_error()),
+        compio_buf::IntoInner::into_inner(op),
+    )
+}
+
+#[test]
+fn a_token_cancel_lets_the_closure_run_once() {
+    let _guard = sim::install(Rc::new(Idle)).unwrap();
+    let rt = Runtime::new().unwrap();
+    let log = Log::default();
+    let res = rt.block_on(async {
+        let token = compio_runtime::CancelToken::new();
+        let waiter = compio_runtime::spawn(asyncify_with(log.clone(), 1, token.clone()));
+        // The op is pushed, and cancelled in the same round, before the driver
+        // reaches it.
+        compio_runtime::spawn(async move { token.cancel() }).detach();
+        waiter.await.unwrap()
+    });
+    // As in dst.6 the awaiter sees the cancel; the closure ran, once.
+    assert_eq!(res, (Some(libc::ECANCELED), 1));
+    assert_eq!(*log.lock().unwrap(), vec![1]);
+}
+
+#[test]
+fn a_closure_cancels_a_later_queued_op() {
+    let _guard = sim::install(Rc::new(Idle)).unwrap();
+    let rt = Runtime::new().unwrap();
+    let log = Log::default();
+    let (first, second) = rt.block_on(async {
+        let token = compio_runtime::CancelToken::new();
+        TOKEN.set(Some(token.clone()));
+        let l = log.clone();
+        // Submitted directly, so that its op is queued before the second.
+        let first = compio_runtime::spawn(async move {
+            let op = compio_driver::op::Asyncify::new(move || {
+                l.lock().unwrap().push(1);
+                TOKEN.take().unwrap().cancel();
+                compio_buf::BufResult(Ok(0), ())
+            });
+            compio_runtime::submit(op).await.0.unwrap()
+        });
+        let second = compio_runtime::spawn(asyncify_with(log.clone(), 2, token));
+        (first.await.unwrap(), second.await.unwrap())
+    });
+    assert_eq!(first, 0);
+    // The second was queued behind the first: cancelled, but its closure ran.
+    assert_eq!(second, (Some(libc::ECANCELED), 2));
+    assert_eq!(*log.lock().unwrap(), vec![1, 2]);
+}
