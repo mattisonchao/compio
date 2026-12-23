@@ -474,9 +474,31 @@ impl Executor {
     }
 
     /// Check if there's still scheduled task that needs to be ran.
+    ///
+    /// Under `--cfg compio_sim` a task woken from another thread counts once
+    /// its wake has been pushed, though only the next [`tick`](Self::tick)
+    /// moves it to the hot queue: a simulator that asks before it advances
+    /// time or reports a deadlock must not miss it. A wake still being pushed
+    /// may be missed, as on any check made while another thread runs.
     #[doc(hidden)]
     pub fn has_task(&self) -> bool {
-        self.doomed.get() || self.queue().has_hot()
+        self.doomed.get() || self.queue().has_hot() || self.has_remote_wakes()
+    }
+
+    /// Whether a wake from another thread waits in the sync queue.
+    #[cfg(compio_sim)]
+    fn has_remote_wakes(&self) -> bool {
+        let shared = self.shared();
+        // `pending` is reserved before each push: zero means none is queued,
+        // without crossbeam's costlier check.
+        shared.pending.load(Ordering::Acquire) != 0 && !shared.sync.is_empty()
+    }
+
+    /// Outside a simulation `tick` drains the wakes anyway, as the driver
+    /// waker that each one calls makes the runtime poll.
+    #[cfg(not(compio_sim))]
+    fn has_remote_wakes(&self) -> bool {
+        false
     }
 
     /// Returns the number of alive tasks in the executor.
