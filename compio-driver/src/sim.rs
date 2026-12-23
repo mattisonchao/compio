@@ -731,14 +731,31 @@ thread_local! {
 }
 
 /// Whether a reap that last saw the close counts `seen` may look at only
-/// the fds reported closed since, now that they are `now`: no close was
-/// reported on a thread with no context entered, and the count on this
-/// thread did not cross a multiple of [`CLOSE_LOG`]. Each such crossing
-/// makes the reap look at every placeholder, so a close that was never
-/// reported (a raw system call the simulator can't see) is still found
-/// within that many reports.
-fn targeted(seen: (u64, u64), now: (u64, u64)) -> bool {
-    seen.1 == now.1 && seen.0 / CLOSE_LOG as u64 == now.0 / CLOSE_LOG as u64
+/// the fds reported closed since, now that they are `now`, in a table of
+/// `placeholders` that last looked at every one at this thread's count
+/// `last_full`. Not when a close was reported on a thread with no context
+/// entered. Otherwise the reap also looks at every placeholder now and
+/// then, so that a close that was never reported (a raw system call the
+/// simulator can't see) is still found:
+/// - with at most [`CLOSE_LOG`] placeholders, whenever the count on this
+///   thread crosses a multiple of [`CLOSE_LOG`]: such a close is found
+///   within [`CLOSE_LOG`] reports;
+/// - with more, once the reports since `last_full` reach the number of
+///   placeholders, counted at that reap: such a close is found within that
+///   many reports, so a look at every placeholder costs O(1) per report.
+///
+/// Apart from this, a reap that has fallen more than [`CLOSE_LOG`] reports
+/// behind looks at every placeholder whatever their number, as
+/// [`closed_since`] no longer knows the fds.
+fn targeted(seen: (u64, u64), now: (u64, u64), placeholders: usize, last_full: u64) -> bool {
+    if seen.1 != now.1 {
+        return false;
+    }
+    if placeholders <= CLOSE_LOG {
+        seen.0 / CLOSE_LOG as u64 == now.0 / CLOSE_LOG as u64
+    } else {
+        now.0.wrapping_sub(last_full) < placeholders as u64
+    }
 }
 
 /// Calls `f` with the fd of each close reported on this thread from report
@@ -1117,6 +1134,9 @@ struct FdTable {
     closes_reported: bool,
     // The reported closes as of the last reap; `None` to look at the next.
     seen: Option<(u64, u64)>,
+    // This thread's close count at the last reap that looked at every
+    // placeholder; see `targeted`.
+    last_full: u64,
 }
 
 impl FdTable {
@@ -1128,6 +1148,7 @@ impl FdTable {
             stale: Vec::new(),
             closes_reported: false,
             seen: None,
+            last_full: 0,
         })
     }
 
@@ -1152,7 +1173,9 @@ impl FdTable {
             return true;
         }
         let mut named = false;
-        targeted(seen, now) && closed_since(seen.0, now.0, |closed| named |= closed == fd) && !named
+        targeted(seen, now, self.entries.len(), self.last_full)
+            && closed_since(seen.0, now.0, |closed| named |= closed == fd)
+            && !named
     }
 
     /// The entry of placeholder `fd`, or `EBADF` if `fd` is not one.
@@ -1226,7 +1249,7 @@ impl FdTable {
                 return None;
             }
             if let Some(seen) = self.seen
-                && targeted(seen, now)
+                && targeted(seen, now, self.entries.len(), self.last_full)
             {
                 let mut fds = Vec::new();
                 if closed_since(seen.0, now.0, |fd| fds.push(fd)) {
@@ -1238,6 +1261,9 @@ impl FdTable {
             // Taken before looking, so a close reported while we look is
             // looked at again next time.
             self.seen = Some(now);
+            if reported.is_none() {
+                self.last_full = now.0;
+            }
         }
         let mut closed = std::mem::take(&mut self.stale);
         let gone: Vec<RawFd> = match reported {

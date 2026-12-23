@@ -269,6 +269,50 @@ fn a_close_never_reported_is_found_within_a_log_of_reports() {
 }
 
 #[test]
+fn with_many_placeholders_a_close_never_reported_is_found_within_their_number_of_reports() {
+    let (_serial, world, _guard, mut p) = reporting();
+    // 200 placeholders: a look at every one comes once the reports since
+    // the last such look reach 200, not every 64 reports.
+    let mut fds: Vec<OwnedFd> = (0..200).map(|_| socket()).collect();
+    poll(&mut p);
+
+    // One closed with no report, then one report at a time, each reaped
+    // before the next, none naming it.
+    drop(fds.swap_remove(7));
+    let mut reports = 0;
+    while world.closed.borrow().is_empty() {
+        assert!(
+            reports < 200,
+            "200 reports went by without finding the close"
+        );
+        sim::report_close_fd(i32::MAX);
+        reports += 1;
+        poll(&mut p);
+    }
+    assert_eq!(*world.closed.borrow(), vec![8]);
+    assert!(
+        reports > 64,
+        "found after {reports} reports: the look at every placeholder should scale with them"
+    );
+}
+
+#[test]
+fn with_many_placeholders_more_reports_than_the_log_holds_make_the_driver_look_at_every_one() {
+    let (_serial, world, _guard, mut p) = reporting();
+    let mut fds: Vec<OwnedFd> = (0..100).map(|_| socket()).collect();
+    poll(&mut p);
+
+    // 65 reports since the last look at every placeholder: fewer than the
+    // 100 placeholders, but the report of the close is out of the log.
+    close(fds.swap_remove(3));
+    for _ in 0..64 {
+        sim::report_close_fd(i32::MAX);
+    }
+    poll(&mut p);
+    assert_eq!(*world.closed.borrow(), vec![4]);
+}
+
+#[test]
 fn without_reported_closes_every_poll_looks_at_every_placeholder() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let world = Rc::new(World::default());
