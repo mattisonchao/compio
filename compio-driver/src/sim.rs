@@ -1053,8 +1053,9 @@ impl Context {
 
     /// The fd the driver offers for polling. Nothing is registered on it,
     /// so it is made only when first asked for, and then kept for the
-    /// driver's life: a caller always sees the same number. A simulation
-    /// that never asks saves the `epoll_create1` and the `close`.
+    /// context's life, which may hold several drivers: a caller always sees
+    /// the same number. A simulation that never asks saves the
+    /// `epoll_create1` and the `close`.
     ///
     /// # Panics
     ///
