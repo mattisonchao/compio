@@ -117,6 +117,14 @@ impl TimerRuntime {
 
         let now = self.now();
 
+        // No timer is due: the split below would find none expired and only
+        // rebuild the wheel's nodes. A simulator wakes every runtime's timers
+        // at each step, so skip it there.
+        #[cfg(all(compio_sim, target_os = "linux"))]
+        if !self.is_due_at(now) {
+            return;
+        }
+
         let pending = self.wheel.split_off(&TimerKey {
             deadline: now,
             generation: u64::MAX,
