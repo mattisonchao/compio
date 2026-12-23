@@ -2,7 +2,7 @@
 
 use std::{error::Error, fmt::Display, future::Future, time::Duration};
 
-use futures_util::{FutureExt, select};
+use futures_util::{FutureExt, select_biased};
 
 mod instant;
 pub use instant::Instant;
@@ -104,8 +104,12 @@ pub async fn sleep_until(deadline: impl Into<Instant>) {
 /// If the future completes before the duration has elapsed, then the completed
 /// value is returned. Otherwise, an error is returned and the future is
 /// cancelled.
+///
+/// The future is polled before the deadline is checked, as in tokio: when both
+/// are ready in the same poll, the result wins. The order never depends on
+/// randomness, so a deterministic simulation replays it.
 pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
-    select! {
+    select_biased! {
         res = future.fuse() => Ok(res),
         _ = sleep(duration).fuse() => Err(Elapsed(())),
     }

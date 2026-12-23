@@ -82,5 +82,9 @@ required-features = ["time"]
 name = "panic"
 required-features = ["time"]
 
+[[test]]
+name = "timeout_order"
+required-features = ["time"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(compio_sim)'] }

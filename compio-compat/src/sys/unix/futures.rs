@@ -18,7 +18,9 @@ impl Adapter for FuturesAdapter {
         let fut = self.0.readable();
         if let Some(timeout) = timeout {
             let timer = async_io::Timer::after(timeout);
-            futures_util::select! {
+            // Readiness first, then the deadline, in that order every time:
+            // `select!` would draw the order from a process-wide counter.
+            futures_util::select_biased! {
                 res = fut.fuse() => res,
                 _ = timer.fuse() => Err(io::ErrorKind::TimedOut.into()),
             }
