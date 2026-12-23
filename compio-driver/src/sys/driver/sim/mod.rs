@@ -198,6 +198,10 @@ pub(crate) struct Driver {
     defer_blocking: bool,
     // Ops whose blocking work waits to be taken, in defer order.
     deferred: VecDeque<u64>,
+    // Ops cancelled while their blocking work waited in `deferred`: the work
+    // still runs in its turn, as a pool job already handed to a thread does,
+    // and its result is discarded.
+    orphans: IdMap<u64, ErasedKey>,
 }
 
 impl Driver {
@@ -212,6 +216,7 @@ impl Driver {
             cancelled: Vec::new(),
             defer_blocking: false,
             deferred: VecDeque::new(),
+            orphans: IdMap::default(),
         })
     }
 
@@ -230,10 +235,11 @@ impl Driver {
     pub fn cancel(&mut self, key: ErasedKey) {
         let id = key.borrow().extra().0.op_id();
         if let Some(op) = self.ops.remove(&id) {
-            // The blocking work of a cancelled op never runs, like a queued
-            // pool job.
+            // The blocking work of a cancelled op still runs in its turn, as on
+            // the thread pool, which has already taken the job: only the op
+            // sees the cancel.
             if op.deferred {
-                self.deferred.retain(|&d| d != id);
+                self.orphans.insert(id, op.key.clone());
             }
             self.ctx.world().cancel(OpId::new(id));
             self.cancelled.push(Entry::new(
@@ -354,15 +360,19 @@ impl Driver {
 
     pub fn take_blocking(&mut self) -> Option<BlockingJob> {
         let id = self.deferred.pop_front()?;
-        let op = self.ops.get(&id).expect("a deferred op is pending");
-        Some(BlockingJob {
-            id,
-            key: op.key.clone(),
-        })
+        let key = match self.ops.get(&id) {
+            Some(op) => op.key.clone(),
+            None => self
+                .orphans
+                .remove(&id)
+                .expect("a deferred op is pending or cancelled"),
+        };
+        Some(BlockingJob { id, key })
     }
 
     pub fn finish_blocking(&mut self, done: BlockingDone) {
-        // Gone if the op was cancelled while its work ran.
+        // Gone if the op was cancelled before or while its work ran: the
+        // result is discarded, a panic too, as the thread pool does.
         if let Some(op) = self.ops.remove(&done.id) {
             Entry::new(op.key, done.res).notify();
         }
@@ -382,12 +392,25 @@ impl AsRawFd for Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         // In id order, each op dropped just before its cancel: dropping an op
-        // may close its fds, which the world can see.
-        let mut ops: Vec<(u64, Pending)> = std::mem::take(&mut self.ops).into_iter().collect();
-        ops.sort_unstable_by_key(|&(id, _)| id);
-        for (id, op) in ops {
-            drop(op);
-            self.ctx.world().cancel(OpId::new(id));
+        // may close its fds, which the world can see. A cancelled op whose
+        // blocking work still waits is dropped in its place too, without
+        // running the work; the world saw its cancel already.
+        let mut ops: Vec<(u64, Option<Pending>, Option<ErasedKey>)> = std::mem::take(&mut self.ops)
+            .into_iter()
+            .map(|(id, op)| (id, Some(op), None))
+            .chain(
+                std::mem::take(&mut self.orphans)
+                    .into_iter()
+                    .map(|(id, key)| (id, None, Some(key))),
+            )
+            .collect();
+        ops.sort_unstable_by_key(|&(id, ..)| id);
+        for (id, op, orphan) in ops {
+            drop(orphan);
+            if let Some(op) = op {
+                drop(op);
+                self.ctx.world().cancel(OpId::new(id));
+            }
         }
     }
 }

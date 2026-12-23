@@ -1,5 +1,6 @@
 //! Blocking work deferred by the simulation driver: queued in defer order, run
-//! by the caller outside of the driver, never run once cancelled.
+//! by the caller outside of the driver, and still run once its op is
+//! cancelled, as a job the thread pool took, with its result discarded.
 #![cfg(all(compio_sim, target_os = "linux"))]
 
 use std::{
@@ -98,21 +99,82 @@ fn deferred_work_runs_outside_poll_in_defer_order() {
 }
 
 #[test]
-fn cancelled_work_never_runs() {
+fn cancelled_work_still_runs_in_its_turn() {
     let (_world, _guard, mut p) = setup();
     let log = Log::default();
     let a = pending(p.push(logged(&log, 0)));
     let b = pending(p.push(logged(&log, 1)));
     let c = pending(p.push(logged(&log, 2)));
+    let d = pending(p.push(logged(&log, 3)));
     p.poll(Some(Duration::ZERO)).unwrap();
     assert!(p.cancel(b).is_none());
     // Cancelling while another job runs: take one, cancel the next.
     let job = p.take_blocking().unwrap();
     assert!(p.cancel(c).is_none());
     p.finish_blocking(job.run());
-    assert_eq!(run_blocking(&mut p), 0);
-    assert_eq!(*log.lock().unwrap(), vec![0]);
+    // The cancelled jobs run in their turn; only the ops saw the cancel.
+    assert_eq!(run_blocking(&mut p), 3);
+    assert_eq!(*log.lock().unwrap(), vec![0, 1, 2, 3]);
     assert!(p.pop(a).is_ready());
+    assert!(p.pop(d).is_ready());
+    assert_eq!(run_blocking(&mut p), 0);
+}
+
+#[test]
+fn a_cancelled_job_that_panics_is_discarded() {
+    let (_world, _guard, mut p) = setup();
+    let key = pending(p.push(Asyncify::new(|| -> BufResult<usize, ()> {
+        panic!("blocking work panicked")
+    })));
+    let log = Log::default();
+    let next = pending(p.push(logged(&log, 1)));
+    p.poll(Some(Duration::ZERO)).unwrap();
+    assert!(p.cancel(key).is_none());
+    // As on the thread pool, the panic is caught and dropped with the result.
+    assert_eq!(run_blocking(&mut p), 2);
+    assert_eq!(*log.lock().unwrap(), vec![1]);
+    assert!(p.pop(next).is_ready());
+}
+
+/// Logs its number when dropped.
+struct Dropped(Log, usize);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push(self.1);
+    }
+}
+
+#[test]
+fn dropping_the_driver_drops_queued_work_without_running_it() {
+    let ran = Log::default();
+    let dropped = Log::default();
+    {
+        let (_world, _guard, mut p) = setup();
+        let keys: Vec<_> = (0..3)
+            .map(|i| {
+                let (ran, guard) = (ran.clone(), Dropped(dropped.clone(), i));
+                pending(p.push(Asyncify::new(move || {
+                    let _guard = &guard;
+                    ran.lock().unwrap().push(i);
+                    BufResult(Ok(i), ())
+                })))
+            })
+            .collect();
+        p.poll(Some(Duration::ZERO)).unwrap();
+        let mut keys = keys.into_iter();
+        let first = keys.next().unwrap();
+        assert!(p.cancel(keys.next().unwrap()).is_none());
+        let third = keys.next().unwrap();
+        // The driver holds the ops alone, as when their tasks were dropped.
+        drop((first, third));
+        assert!(dropped.lock().unwrap().is_empty());
+        drop(p);
+    }
+    // None ran. The pending ops go in id order with the driver; the
+    // cancelled one last, with its cancel, as in dst.6.
+    assert!(ran.lock().unwrap().is_empty());
+    assert_eq!(*dropped.lock().unwrap(), vec![0, 2, 1]);
 }
 
 #[test]

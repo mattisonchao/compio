@@ -431,7 +431,7 @@ impl Runtime {
     )]
     fn run_blocking(&self) {
         loop {
-            // A closure may cancel a job behind it, so take them one by one.
+            // A closure may submit or cancel ops, so take the jobs one by one.
             let job = self.driver.borrow_mut().take_blocking();
             let Some(job) = job else { break };
             let done = job.run();

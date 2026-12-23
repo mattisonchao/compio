@@ -314,15 +314,17 @@ impl Proactor {
         self.driver.set_defer_blocking(defer)
     }
 
-    /// Take the next deferred blocking work, in defer order. The work of a
-    /// cancelled operation is never handed out.
+    /// Take the next deferred blocking work, in defer order. The work of an
+    /// operation cancelled while it waited is handed out too, in its turn, as
+    /// the thread pool runs a job it took: its result is discarded.
     #[cfg(sim)]
     pub fn take_blocking(&mut self) -> Option<BlockingJob> {
         self.driver.take_blocking()
     }
 
     /// Complete the operation of a [`BlockingJob`] with its result, waking its
-    /// future. Does nothing if the operation was cancelled meanwhile.
+    /// future. Discards the result, a panic too, if the operation was
+    /// cancelled.
     #[cfg(sim)]
     pub fn finish_blocking(&mut self, done: BlockingDone) {
         self.driver.finish_blocking(done)
