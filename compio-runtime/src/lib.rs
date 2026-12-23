@@ -443,6 +443,27 @@ impl Runtime {
         false
     }
 
+    /// [`needs_poll`](Self::needs_poll), with the time `now` that the
+    /// runtime's [clock](RuntimeBuilder::clock) reads: a simulator that asks
+    /// many runtimes sharing one clock reads it once, not once per runtime.
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn needs_poll_at(&self, now: std::time::Instant) -> bool {
+        if self.driver.borrow().needs_poll() {
+            return true;
+        }
+        #[cfg(feature = "time")]
+        return self
+            .timer_runtime
+            .borrow()
+            .is_due_at(time::Instant::from_std(now));
+        #[cfg(not(feature = "time"))]
+        {
+            let _ = now;
+            false
+        }
+    }
+
     /// Run the blocking closures the simulated driver deferred, in defer order,
     /// without borrowing the driver: a closure may submit operations or spawn
     /// tasks. Those it submits run in the next poll.

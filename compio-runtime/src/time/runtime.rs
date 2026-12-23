@@ -97,9 +97,16 @@ impl TimerRuntime {
     /// [`min_timeout`](Self::min_timeout) of zero, without the subtraction.
     #[cfg(all(compio_sim, target_os = "linux"))]
     pub fn is_due(&self) -> bool {
+        self.is_due_at(self.now())
+    }
+
+    /// Whether the first timer is due at `now`, which the caller read from
+    /// this runtime's clock; see [`is_due`](Self::is_due).
+    #[cfg(all(compio_sim, target_os = "linux"))]
+    pub fn is_due_at(&self, now: Instant) -> bool {
         self.wheel
             .first_key_value()
-            .is_some_and(|(key, _)| key.deadline <= self.now())
+            .is_some_and(|(key, _)| key.deadline <= now)
     }
 
     /// Wake all the timer futures that have reached their deadline.
