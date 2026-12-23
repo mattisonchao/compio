@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-macros"
-version = "0.2.1-dst.5"
+version = "0.2.1-dst.5.1"
 description = "Interim fork of compio-macros with simulation hooks, pending upstream; not for general use. Proc macro of compio"
 categories = ["asynchronous"]
 readme = "README.md"

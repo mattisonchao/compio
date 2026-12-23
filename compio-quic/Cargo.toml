@@ -1,6 +1,6 @@
 [package]
 name = "compio-dst-quic"
-version = "0.8.2-dst.5"
+version = "0.8.2-dst.5.1"
 description = "Interim fork of compio-quic with simulation hooks, pending upstream; not for general use. QUIC for compio"
 categories = ["asynchronous", "network-programming"]
 keywords = ["async", "net", "quic"]
