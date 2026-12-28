@@ -1,6 +1,9 @@
 use std::{
-    collections::HashSet, marker::PhantomData, mem::ManuallyDrop, panic::AssertUnwindSafe,
-    sync::Arc, time::Duration,
+    collections::HashSet,
+    marker::PhantomData,
+    panic::AssertUnwindSafe,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::sys::{extra::IourExtra, prelude::*};
@@ -29,8 +32,8 @@ use flume::{Receiver, Sender};
 use io_uring::{
     EnterFlags, IoUring,
     cqueue::more,
-    opcode::{AsyncCancel, PollAdd},
-    types::{Fd, SubmitArgs, Timespec},
+    opcode::{AsyncCancel, AsyncCancel2, PollAdd},
+    types::{CancelBuilder, Fd, SubmitArgs, Timespec},
 };
 
 use crate::{
@@ -58,17 +61,16 @@ bitflags::bitflags! {
 
 /// Low-level driver of io-uring.
 pub(crate) struct Driver {
-    // Wrapped in `ManuallyDrop` so that `Drop` can close the ring *before*
-    // releasing the in-flight keys. Closing the io_uring fd makes the kernel
-    // wait for or cancel any in-flight ops, which guarantees the kernel is no
-    // longer reading from or writing to the buffers owned by those keys.
-    inner: ManuallyDrop<IoUring<SEntry, CEntry>>,
+    inner: IoUring<SEntry, CEntry>,
     notifier: Notifier,
     pool: AsyncifyPool,
     completed_tx: Sender<Entry>,
     completed_rx: Receiver<Entry>,
     flags: DriverFlags,
-    /// Keys leaked via `into_raw()` into io_uring user_data, freed on drop.
+    /// How long a dropped driver waits for the ops in flight.
+    drop_timeout: Duration,
+    /// Keys leaked via `into_raw()` into io_uring user_data. The kernel may use
+    /// the memory of an op until its last CQE, so only that CQE frees the key.
     in_flight: HashSet<usize>,
     _p: PhantomData<ErasedKey>,
 }
@@ -138,12 +140,13 @@ impl Driver {
         );
 
         Ok(Self {
-            inner: ManuallyDrop::new(inner),
+            inner,
             notifier,
             completed_tx,
             completed_rx,
             pool: builder.create_or_get_thread_pool(),
             flags,
+            drop_timeout: Duration::from_secs(5),
             in_flight: HashSet::new(),
             _p: PhantomData,
         })
@@ -491,6 +494,77 @@ impl Driver {
     ) -> Option<BufResult<usize, crate::sys::Extra>> {
         key.borrow().carrier.pop_multishot()
     }
+
+    /// Cancel the in-flight ops and wait for them, then free them without
+    /// waking anything. Ops that do not end within `drop_timeout` are
+    /// leaked.
+    ///
+    /// Returns whether all of them ended.
+    pub(in crate::sys) fn finish_in_flight(&mut self) -> bool {
+        let deadline = Instant::now() + self.drop_timeout;
+        self.free_completed();
+        if !self.in_flight.is_empty() {
+            self.cancel_in_flight();
+        }
+        loop {
+            self.free_completed();
+            if self.in_flight.is_empty() {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if let Err(e) = self.submit_and_wait(1, Some(remaining))
+                && !matches!(
+                    e.raw_os_error(),
+                    Some(libc::ETIME | libc::EINTR | libc::EAGAIN | libc::EBUSY)
+                )
+            {
+                warn!("failed to wait for in-flight ops on drop: {e:?}");
+                break;
+            }
+        }
+        warn!("leaking {} in-flight op(s) on drop", self.in_flight.len());
+        self.in_flight.clear();
+        false
+    }
+
+    /// Free the ops whose last CQE has arrived.
+    fn free_completed(&mut self) {
+        for entry in self.inner.completion() {
+            if more(entry.flags()) {
+                continue;
+            }
+            let user_data = entry.user_data() as usize;
+            // Neither `CANCEL`, `NOTIFY` nor a leaked op is in the set.
+            if self.in_flight.remove(&user_data) {
+                drop(unsafe { ErasedKey::from_raw(user_data) });
+            }
+        }
+    }
+
+    fn cancel_in_flight(&mut self) {
+        let entries: Vec<_> = if is_kernel_at_least((5, 19)) {
+            vec![AsyncCancel2::new(CancelBuilder::any()).build()]
+        } else {
+            self.in_flight
+                .iter()
+                .map(|&user_data| AsyncCancel::new(user_data as _).build())
+                .collect()
+        };
+        for entry in entries {
+            #[allow(clippy::useless_conversion)]
+            let entry: SEntry = entry.user_data(Self::CANCEL).into();
+            // SAFETY: the entry does not refer to any memory.
+            while unsafe { self.inner.submission().push(&entry) }.is_err() {
+                if let Err(e) = self.inner.submit() {
+                    warn!("could not cancel in-flight ops: {e:?}");
+                    return;
+                }
+            }
+        }
+    }
 }
 
 impl AsRawFd for Driver {
@@ -501,23 +575,9 @@ impl AsRawFd for Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        // Close the io_uring ring *before* freeing the in-flight keys.
-        // Closing the ring fd makes the kernel wait for in-flight ops to
-        // finish or be cancelled, so it will no longer read from or write to
-        // the buffers owned by those keys. Without this, the kernel could
-        // touch a freed (and potentially recycled) heap allocation, which
-        // corrupts the glibc heap and typically surfaces as
-        // `malloc_consolidate(): unaligned fastbin chunk detected` /
-        // `corrupted double-linked list` during thread shutdown.
-        unsafe { ManuallyDrop::drop(&mut self.inner) };
-
-        // `in_flight` holds one reference per submitted op: `push_raw_with_key`
-        // leaks it, and `poll_entries` takes it back when it hands the op to
-        // its future. Whatever is left here is ours to free, and the kernel is
-        // done with it.
-        for user_data in self.in_flight.drain() {
-            drop(unsafe { ErasedKey::from_raw(user_data) });
-        }
+        // Closing the ring does not wait for the ops: the kernel ends them
+        // later, in a worker, and may write into their buffers until then.
+        self.finish_in_flight();
     }
 }
 
@@ -551,4 +611,71 @@ fn timespec(duration: std::time::Duration) -> Timespec {
     Timespec::new()
         .sec(duration.as_secs())
         .nsec(duration.subsec_nanos())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::Cell,
+        os::unix::net::UnixStream,
+        rc::Rc,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::*;
+    use crate::{key::Key, op::Read};
+
+    /// Counts how often it is dropped.
+    struct Buf([u8; 8], Rc<Cell<usize>>);
+
+    impl Drop for Buf {
+        fn drop(&mut self) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    impl IoBuf for Buf {
+        fn as_init(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    impl SetLen for Buf {
+        unsafe fn set_len(&mut self, _: usize) {}
+    }
+
+    impl IoBufMut for Buf {
+        fn as_uninit(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
+            self.0.as_uninit()
+        }
+    }
+
+    /// Drops a driver while a read that never completes is in flight.
+    fn freed_buffers(drop_timeout: Duration) -> usize {
+        let freed = Rc::new(Cell::new(0));
+        let (_peer, socket) = UnixStream::pair().unwrap();
+        let mut driver = Driver::new(&ProactorBuilder::new()).unwrap();
+        driver.drop_timeout = drop_timeout;
+        let op = Read::new(socket, Buf([0; 8], freed.clone()));
+        let key = Key::new(op, driver.default_extra(), DriverType::IoUring);
+        if drop_timeout.is_zero() {
+            // Keeps the leaked op reachable for LeakSanitizer.
+            static KEY: AtomicUsize = AtomicUsize::new(0);
+            KEY.store(key.as_raw(), Ordering::Relaxed);
+        }
+        assert!(driver.push(key.erase()).is_pending());
+        driver.flush();
+        drop(driver);
+        freed.get()
+    }
+
+    #[test]
+    fn drop_frees_ops_that_end() {
+        assert_eq!(freed_buffers(Duration::from_secs(5)), 1);
+    }
+
+    #[test]
+    fn drop_leaks_ops_that_do_not_end() {
+        assert_eq!(freed_buffers(Duration::ZERO), 0);
+    }
 }
