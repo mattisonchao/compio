@@ -383,3 +383,33 @@ fn test_clear_with_spawn_on_drop() {
     assert_eq!(std::rc::Rc::strong_count(&exe), 1);
     assert!(!exe.has_task());
 }
+
+#[test]
+fn test_a_task_that_yields_runs_once_per_tick() {
+    setup_log();
+
+    let exe = Executor::new();
+    let runs = std::rc::Rc::new(Cell::new(0));
+    let others = std::rc::Rc::new(Cell::new(0));
+    let counter = runs.clone();
+    exe.spawn(async move {
+        loop {
+            counter.set(counter.get() + 1);
+            yield_now().await;
+        }
+    })
+    .detach();
+
+    for tick in 1..=10 {
+        // It is still ready, so the runtime must not park.
+        assert!(exe.tick());
+        assert_eq!(runs.get(), tick);
+
+        // Whoever becomes ready meanwhile is not held up by it.
+        let other = others.clone();
+        exe.spawn(async move { other.set(other.get() + 1) }).detach();
+    }
+    exe.tick();
+    assert_eq!(others.get(), 10);
+    exe.clear();
+}

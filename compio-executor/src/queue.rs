@@ -158,6 +158,10 @@ impl TaskQueue {
         unsafe { self.with_inner(|inner| inner.make_cold(key)) }
     }
 
+    pub fn is_hot(&self, key: TaskId) -> bool {
+        unsafe { self.with_inner(|inner| inner.map.get(key).is_some_and(|item| item.is_hot)) }
+    }
+
     pub fn hot_head(&self) -> Option<TaskId> {
         unsafe { self.with_inner(|inner| inner.hot.head) }
     }

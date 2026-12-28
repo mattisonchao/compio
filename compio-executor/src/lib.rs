@@ -203,6 +203,8 @@ impl Executor {
     /// Running start with `hot` tasks, then `cold` ones. Finished tasks will
     /// be pushed back to tail of `cold` queue.
     ///
+    /// A task that wakes itself while it runs, to yield, runs once per tick.
+    ///
     /// Return whether there are still hot tasks after the tick.
     ///
     /// [`max_interval`]: ExecutorConfig::max_interval
@@ -210,9 +212,13 @@ impl Executor {
         let queue = self.queue();
         self.shared().drain_sync(|id| queue.make_hot(id));
 
+        // Tasks that were woken by their own run, i.e. that yielded. They run again
+        // after this tick, once the runtime has polled the driver: in the hot queue,
+        // a lone one would run `max_interval` times before that.
+        let mut yielded = Vec::new();
         for _ in 0..self.config.max_interval {
             let Some(id) = queue.hot_head() else {
-                return false;
+                break;
             };
 
             queue.make_cold(id);
@@ -231,7 +237,14 @@ impl Executor {
                 queue.remove(id);
             } else {
                 queue.reset(id, task);
+                if queue.is_hot(id) {
+                    queue.make_cold(id);
+                    yielded.push(id);
+                }
             }
+        }
+        for id in yielded {
+            queue.make_hot(id);
         }
 
         queue.has_hot()
