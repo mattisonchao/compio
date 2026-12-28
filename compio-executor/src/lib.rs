@@ -130,21 +130,11 @@ pub struct ExecutorConfig {
     /// This is dynamically resized to avoid blocking.
     pub local_queue_size: usize,
 
-    /// Maximum number of task polls per [`Executor::tick`]. Defaults to 61.
-    pub max_polls_per_tick: u32,
+    /// As in the release: the most task polls per [`Executor::tick`].
+    pub max_interval: u32,
 
-    /// Target time spent polling tasks per [`Executor::tick`].
-    ///
-    /// `None` keeps the poll limit fixed. Otherwise the executor adjusts it
-    /// up to [`max_polls_per_tick`](Self::max_polls_per_tick). The target is
-    /// not a deadline: a running task cannot be preempted.
-    pub tick_interval: Option<Duration>,
-
-    /// Time source for adaptive ticks. Defaults to [`Timer::System`].
-    ///
-    /// While a virtual clock is paused, full ticks are treated as cheap and
-    /// the poll limit can grow to [`max_polls_per_tick`](Self::max_polls_per_tick).
-    pub timer: Timer,
+    /// As in the release, not used.
+    pub sync_queue_size: usize,
 
     /// A waker to be woken when a task is scheduled.
     ///
@@ -157,9 +147,8 @@ impl Default for ExecutorConfig {
     fn default() -> Self {
         Self {
             local_queue_size: 64,
-            max_polls_per_tick: 61,
-            tick_interval: None,
-            timer: Timer::System,
+            max_interval: 61,
+            sync_queue_size: 64,
             waker: None,
         }
     }
@@ -212,12 +201,12 @@ impl Executor {
 
         let mut executor = Self {
             ptr: unsafe { NonNull::new_unchecked(ptr) },
-            max_polls_per_tick: config.max_polls_per_tick,
+            max_polls_per_tick: config.max_interval,
             poll_limit: Cell::default(),
             tick_interval: None,
-            timer: config.timer,
+            timer: Timer::System,
         };
-        executor.set_tick_interval(config.tick_interval);
+        executor.set_tick_interval(Some(Duration::from_micros(500)));
         executor
     }
 
