@@ -674,6 +674,15 @@ impl Driver {
         Ok(())
     }
 
+    /// Finish the in-flight operations like `Drop` does, before memory that
+    /// they use is freed. Returns whether none is left.
+    pub(in crate::sys) fn finish_in_flight(&mut self) -> bool {
+        let deadline = self.shutdown(self.drop_timeout);
+        // `Drop` comes later, and must not wait for the whole timeout again.
+        self.drop_timeout = deadline.saturating_duration_since(Instant::now());
+        self.in_flight.is_empty()
+    }
+
     /// Wait until at least one completion arrives or `timeout` expires.
     fn wait_for_completion(&mut self, timeout: Duration) -> io::Result<()> {
         if self.inner.params().is_setup_iopoll() {

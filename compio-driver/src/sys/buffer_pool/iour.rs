@@ -121,6 +121,15 @@ impl BufControl {
     pub unsafe fn release(&mut self, driver: &mut crate::Driver) -> io::Result<()> {
         let driver = driver.as_iour_mut().expect("Should be iour driver");
 
+        // The kernel writes into a buffer that an operation has selected until
+        // that operation ends, even if the ring of buffers is unregistered.
+        if !driver.finish_in_flight() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "in-flight operations may still use the buffer pool",
+            ));
+        }
+
         driver
             .inner()
             .submitter()
