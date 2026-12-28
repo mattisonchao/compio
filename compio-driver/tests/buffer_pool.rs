@@ -217,3 +217,83 @@ fn buffer_pool_init_error_deallocates_buffers() {
     assert_eq!(ALLOCATED.load(Ordering::Relaxed), 4);
     assert_eq!(DEALLOCATED.load(Ordering::Relaxed), 4);
 }
+
+#[cfg(io_uring)]
+#[test]
+fn drop_frees_buffer_pool_after_inflight_ops() {
+    use std::{
+        alloc::{Layout, alloc, dealloc},
+        cell::{Cell, RefCell},
+        mem::MaybeUninit,
+        os::{
+            fd::{AsFd, BorrowedFd},
+            unix::net::UnixStream,
+        },
+        ptr::NonNull,
+    };
+
+    use compio_driver::{BufferAllocator, op::ReadManaged};
+
+    thread_local! {
+        static READ_ENDED: Cell<bool> = const { Cell::new(false) };
+        static FREED: RefCell<(usize, usize)> = const { RefCell::new((0, 0)) };
+    }
+
+    struct RecordingAllocator;
+
+    impl BufferAllocator for RecordingAllocator {
+        fn allocate(len: u32) -> NonNull<MaybeUninit<u8>> {
+            let layout = Layout::array::<u8>(len as usize).unwrap();
+            NonNull::new(unsafe { alloc(layout) }.cast()).expect("allocation failed")
+        }
+
+        unsafe fn deallocate(ptr: NonNull<MaybeUninit<u8>>, len: u32) {
+            FREED.with_borrow_mut(|(freed, early)| {
+                *freed += 1;
+                *early += !READ_ENDED.get() as usize;
+            });
+            let layout = Layout::array::<u8>(len as usize).unwrap();
+            unsafe { dealloc(ptr.as_ptr().cast(), layout) };
+        }
+    }
+
+    /// Owned by the operation, so it is dropped with it.
+    struct Socket(UnixStream);
+
+    impl AsFd for Socket {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+
+    impl Drop for Socket {
+        fn drop(&mut self) {
+            READ_ENDED.set(true);
+        }
+    }
+
+    let mut driver = ProactorBuilder::new()
+        .buffer_pool_allocator::<RecordingAllocator>()
+        .buffer_pool_size(NonZeroU16::new(4).unwrap())
+        .buffer_pool_buffer_len(4096)
+        .build()
+        .unwrap();
+    if !driver.driver_type().is_iouring() {
+        return;
+    }
+
+    // Nothing is ever sent, so the read stays in flight until it is cancelled.
+    let (_peer, socket) = UnixStream::pair().unwrap();
+    let pool = driver.buffer_pool().unwrap();
+    let op = ReadManaged::new(Socket(socket), &pool, 4096).unwrap();
+    let PushEntry::Pending(key) = driver.push(op) else {
+        panic!("there is nothing to read")
+    };
+    driver.flush();
+    drop(key);
+    drop(driver);
+
+    let (freed, early) = FREED.take();
+    assert_eq!(early, 0, "buffers were freed while a read was in flight");
+    assert_eq!(freed, 4);
+}

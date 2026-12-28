@@ -533,3 +533,80 @@ fn drop_with_pending_multishot_cqes() {
         "the driver released a multishot key more than once"
     );
 }
+
+/// The kernel must be done with a buffer before a dropped driver frees it.
+/// Direct reads cannot be cancelled: the disk writes into the buffer.
+#[cfg(io_uring)]
+#[test]
+fn drop_waits_for_inflight_ops() {
+    use std::{
+        alloc::{Layout, alloc_zeroed},
+        mem::MaybeUninit,
+        os::unix::fs::OpenOptionsExt,
+        slice,
+        sync::Mutex,
+    };
+
+    use compio_buf::{IoBuf, IoBufMut};
+
+    const LEN: usize = 1 << 20;
+    const FREED: u8 = 0xA5;
+
+    static BUFFERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    /// Is filled with a pattern instead of being freed.
+    struct Buf(*mut u8);
+
+    impl Drop for Buf {
+        fn drop(&mut self) {
+            unsafe { self.0.write_bytes(FREED, LEN) };
+            BUFFERS.lock().unwrap().push(self.0 as usize);
+        }
+    }
+
+    impl IoBuf for Buf {
+        fn as_init(&self) -> &[u8] {
+            unsafe { slice::from_raw_parts(self.0, LEN) }
+        }
+    }
+
+    impl SetLen for Buf {
+        unsafe fn set_len(&mut self, _: usize) {}
+    }
+
+    impl IoBufMut for Buf {
+        fn as_uninit(&mut self) -> &mut [MaybeUninit<u8>] {
+            unsafe { slice::from_raw_parts_mut(self.0.cast(), LEN) }
+        }
+    }
+
+    let path = concat!(env!("CARGO_TARGET_TMPDIR"), "/drop_waits_for_inflight_ops");
+    std::fs::write(path, vec![b'Z'; LEN]).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlags::DIRECT.bits() as _)
+        .open(path);
+    std::fs::remove_file(path).unwrap();
+    let Ok(file) = file else {
+        return; // the file system has no direct I/O
+    };
+    let file = SharedFd::new(file);
+
+    let mut driver = Proactor::new().unwrap();
+    for _ in 0..16 {
+        let layout = Layout::from_size_align(LEN, 4096).unwrap();
+        let buffer = Buf(unsafe { alloc_zeroed(layout) });
+        let _ = driver.push(ReadAt::new(file.clone(), 0, buffer));
+    }
+    driver.flush();
+    drop(driver);
+
+    std::thread::sleep(Duration::from_millis(200));
+    for &ptr in BUFFERS.lock().unwrap().iter() {
+        let buffer = unsafe { slice::from_raw_parts(ptr as *const u8, LEN) };
+        assert!(
+            buffer.iter().all(|&byte| byte == FREED),
+            "the kernel wrote into a buffer after the driver freed it"
+        );
+    }
+}
