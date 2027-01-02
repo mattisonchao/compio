@@ -1,0 +1,106 @@
+name: Picker
+
+on:
+  push:
+    branches: [test/picker]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  MASTER: daa192d418f26e587484eb2b560ddc432d93c191
+  PICKER: d266b8ad47b78cad4f6f5fc5c0ee3d0ed0be1d4f
+  PERPOLL: cfbb0668c1598350fcb0f6076ce934de2c0eb4a6
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: cargo fmt -p compio-executor -p compio-runtime -- --check
+      - if: always()
+        run: cargo test -p compio-executor -p compio-runtime --features compio-driver/io-uring,compio-runtime/time
+      - if: always()
+        run: cargo test --release -p compio-executor -p compio-runtime --features compio-driver/polling,compio-runtime/time --tests
+      - if: always()
+        run: cargo clippy -p compio-driver -p compio-executor -p compio-runtime --all-features --all-targets -- -Dwarnings
+      - if: always()
+        run: RUSTDOCFLAGS="-Dwarnings" cargo doc -p compio-executor -p compio-runtime --all-features --no-deps
+
+  miri:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup component add miri rust-src
+      - uses: taiki-e/install-action@nextest
+      - run: bash .github/scripts/test-executor.sh
+
+  count:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: this
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - name: Count instructions per operation
+        run: |
+          export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' this/rust-toolchain.toml)
+          cp -r this/pick-count .
+          ir() { valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$@" 2>&1 | sed -n 's/.*I *refs: *//p' | tr -d ,; }
+          side() { # name, commit, rustflags, extra argument
+            rm -rf checkout; git -C this worktree prune; git -C this worktree add -q --detach -f "$PWD/checkout" "$2"
+            (cd pick-count && RUSTFLAGS="$3" cargo build -q --release)
+            for op in wake spawn batch; do for round in 1 2 3; do
+              a=$(ir pick-count/target/release/pick-count $op 100000 $4); b=$(ir pick-count/target/release/pick-count $op 300000 $4)
+              echo "| $1 | $op | $(echo "scale=2; ($b - $a) / 200000" | bc) |" | tee -a counts.md
+            done; done
+            echo "SYMBOLS $1:"; nm -C pick-count/target/release/pick-count | grep -iE "compio_executor.*(pick|pop|tick|run|queue|insert|drop)" | cut -c18- | sort
+          }
+          side "master" $MASTER "" ""
+          side "picker, none set" $PICKER "" ""
+          cat counts.md >> "$GITHUB_STEP_SUMMARY"
+
+  bench:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        machine: [1, 2]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: this
+          fetch-depth: 0
+      - name: Build
+        run: |
+          for side in "master1 $MASTER" "picker $PICKER" "master2 $MASTER" "perpoll $PERPOLL"; do
+            set -- $side
+            git -C this worktree add -q --detach "$PWD/$1" $2
+            (cd $1 && cargo bench -p compio-executor --bench schedule --no-run)
+          done
+      - name: Run
+        run: |
+          echo "BENCH CPU $(lscpu | sed -n "s/^Model name: *//p")"
+          for round in $(seq 1 15); do for side in $(shuf -e master1 picker master2 perpoll); do
+            (cd $side && cargo bench -q -p compio-executor --bench schedule -- --warm-up-time 1 --measurement-time 2 --output-format bencher "local_wake/10000|spawn_ready" 2>/dev/null) | grep "^test" | sed "s/^/$side $round /" | tee -a bench.txt
+          done; done
+          python3 - <<"P"
+          import collections, statistics as st
+          d = collections.defaultdict(list)
+          for l in open("bench.txt"):
+              f = l.split(); d[f[3], f[0]].append(int(f[6].replace(",", "")))
+          for k in sorted({k for k, _ in d}):
+              for s in ("master1", "master2", "picker", "perpoll"):
+                  v = sorted(d[k, s]); print("BENCH", k, s, "median", st.median(v), "min", v[0], "max", v[-1], "all", v)
+          P
