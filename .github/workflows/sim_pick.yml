@@ -1,0 +1,76 @@
+name: Scheduler hook
+
+on:
+  push:
+    branches:
+      - test/sim-pick
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Format
+        run: cargo fmt -p compio-executor -p compio-runtime -- --check
+      - name: Normal build
+        if: always()
+        run: cargo test -p compio-executor -p compio-runtime --features compio-driver/io-uring,compio-runtime/time
+      - name: With the cfg
+        if: always()
+        run: RUSTFLAGS="--cfg compio_sim" cargo test -p compio-executor -p compio-runtime --features compio-driver/io-uring,compio-runtime/time
+      - name: With the cfg, release, polling driver
+        if: always()
+        run: RUSTFLAGS="--cfg compio_sim" cargo test --release -p compio-executor -p compio-runtime --features compio-driver/polling,compio-runtime/time --tests
+      - name: Clippy
+        if: always()
+        run: |
+          cargo clippy -p compio-driver -p compio-executor -p compio-runtime --all-features --all-targets -- -Dwarnings
+          RUSTFLAGS="--cfg compio_sim" cargo clippy -p compio-driver -p compio-executor -p compio-runtime --all-features --all-targets -- -Dwarnings
+      - name: Docs
+        if: always()
+        run: RUSTFLAGS="--cfg compio_sim" RUSTDOCFLAGS="--cfg compio_sim -Dwarnings" cargo doc -p compio-executor -p compio-runtime --all-features --no-deps
+
+  miri:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup component add miri rust-src
+      - uses: taiki-e/install-action@nextest
+      - run: bash .github/scripts/test-executor.sh
+
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: this
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - name: Count instructions per operation
+        run: |
+          export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' this/rust-toolchain.toml)
+          cp -r this/pick-count .
+          ir() { valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$@" 2>&1 | sed -n 's/.*I *refs: *//p' | tr -d ,; }
+          side() { # name, commit, rustflags, extra argument
+            rm -rf checkout; git -C this worktree prune; git -C this worktree add -q --detach -f "$PWD/checkout" "$2"
+            (cd pick-count && RUSTFLAGS="$3" cargo build -q --release)
+            for op in wake spawn; do
+              a=$(ir pick-count/target/release/pick-count $op 100000 $4); b=$(ir pick-count/target/release/pick-count $op 300000 $4)
+              echo "| $1 | $op | $(echo "scale=1; ($b - $a) / 200000" | bc) |" | tee -a counts.md
+            done
+          }
+          echo "| build | operation | instructions |" > counts.md; echo "|---|---|---|" >> counts.md
+          side master daa192d418f26e587484eb2b560ddc432d93c191 "" ""
+          side "hook, normal build" cd08814bd47a28a92e921e58a5b3f1f7daab701e "" ""
+          side "hook, cfg, no picker" cd08814bd47a28a92e921e58a5b3f1f7daab701e "--cfg compio_sim" ""
+          side "hook, cfg, picks the first" cd08814bd47a28a92e921e58a5b3f1f7daab701e "--cfg compio_sim" first
+          cat counts.md | tee -a "$GITHUB_STEP_SUMMARY"
