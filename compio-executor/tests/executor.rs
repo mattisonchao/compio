@@ -483,3 +483,86 @@ fn test_clear_with_spawn_on_drop() {
     exe.clear();
     assert_eq!(exe.num_alive_tasks(), 0);
 }
+
+#[test]
+fn test_a_task_that_yields_runs_once_per_tick() {
+    setup_log();
+
+    let exe = Executor::new();
+    let runs = std::rc::Rc::new(Cell::new(0));
+    let others = std::rc::Rc::new(Cell::new(0));
+    let counter = runs.clone();
+    exe.spawn(async move {
+        loop {
+            counter.set(counter.get() + 1);
+            yield_now().await;
+        }
+    })
+    .detach();
+
+    for tick in 1..=10 {
+        // It is still ready, so the runtime must not park.
+        assert!(exe.tick());
+        assert_eq!(runs.get(), tick);
+
+        let other = others.clone();
+        exe.spawn(async move { other.set(other.get() + 1) })
+            .detach();
+    }
+    exe.tick();
+    assert_eq!(others.get(), 10);
+    exe.clear();
+}
+
+#[test]
+fn test_a_task_that_yields_runs_once_per_adaptive_tick() {
+    setup_log();
+
+    let exe = Executor::with_config(ExecutorConfig {
+        tick_interval: Some(std::time::Duration::from_secs(60)),
+        ..Default::default()
+    });
+    // Full, cheap ticks let the poll limit grow to its maximum.
+    for _ in 0..1000 {
+        exe.spawn(async {}).detach();
+    }
+    while exe.tick() {}
+
+    let runs = std::rc::Rc::new(Cell::new(0));
+    let counter = runs.clone();
+    exe.spawn(async move {
+        loop {
+            counter.set(counter.get() + 1);
+            yield_now().await;
+        }
+    })
+    .detach();
+
+    for tick in 1..=10 {
+        assert!(exe.tick());
+        assert_eq!(runs.get(), tick);
+    }
+    exe.clear();
+}
+
+#[test]
+fn test_a_task_woken_by_another_runs_in_the_same_tick() {
+    setup_log();
+
+    let exe = Executor::new();
+    let waker = std::rc::Rc::new(RefCell::new(None::<Waker>));
+    let runs = std::rc::Rc::new(Cell::new(0));
+    let (slot, counter) = (waker.clone(), runs.clone());
+    exe.spawn(std::future::poll_fn(move |cx| {
+        counter.set(counter.get() + 1);
+        *slot.borrow_mut() = Some(cx.waker().clone());
+        Poll::<()>::Pending
+    }))
+    .detach();
+    exe.spawn(async move { waker.borrow_mut().take().unwrap().wake() })
+        .detach();
+
+    assert!(!exe.tick());
+    assert_eq!(runs.get(), 2);
+    exe.clear();
+}

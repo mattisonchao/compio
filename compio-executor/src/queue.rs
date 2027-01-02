@@ -158,27 +158,18 @@ impl TaskQueue {
         unsafe { self.with_inner(|inner| inner.make_hot(key)) }
     }
 
+    /// Take a task out of the ready queue. Return whether it was in it.
+    pub fn make_cold(&self, key: TaskId) -> bool {
+        unsafe { self.with_inner(|inner| inner.make_cold(key)) }
+    }
+
     pub fn remove(&self, key: TaskId) {
         unsafe {
             self.with_inner(|inner| {
-                let Some(item) = inner.map.remove(key) else {
-                    return;
-                };
-                debug_assert!(item.task.is_none());
-
                 // A task can wake itself even during its final poll.
-                if item.is_hot {
-                    if let Some(prev) = item.prev {
-                        inner.map[prev].next = item.next;
-                    } else {
-                        inner.head = item.next;
-                    }
-                    if let Some(next) = item.next {
-                        inner.map[next].prev = item.prev;
-                    } else {
-                        inner.tail = item.prev;
-                    }
-                }
+                inner.make_cold(key);
+                let item = inner.map.remove(key);
+                debug_assert!(item.is_none_or(|item| item.task.is_none()));
             })
         }
     }
@@ -220,5 +211,28 @@ impl Inner {
             self.head = Some(key);
         }
         self.tail = Some(key);
+    }
+
+    fn make_cold(&mut self, key: TaskId) -> bool {
+        let Some(item) = self.map.get_mut(key) else {
+            return false;
+        };
+        if !item.is_hot {
+            return false;
+        }
+
+        item.is_hot = false;
+        let (prev, next) = (item.prev.take(), item.next.take());
+        if let Some(prev) = prev {
+            self.map[prev].next = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(next) = next {
+            self.map[next].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        true
     }
 }

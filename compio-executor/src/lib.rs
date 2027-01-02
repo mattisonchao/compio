@@ -263,25 +263,41 @@ impl Executor {
     /// times. A configured [tick interval](ExecutorConfig::tick_interval) can
     /// end the tick earlier.
     ///
+    /// A task that wakes itself while it is polled, to yield, is polled once
+    /// per tick: it becomes ready again when the tick is over.
+    ///
     /// Return whether the ready queue is still nonempty after the tick.
     pub fn tick(&self) -> bool {
         let queue = self.queue();
         self.shared().drain_sync(|id| queue.make_hot(id));
 
+        if !queue.has_hot() {
+            return false;
+        }
+
+        // Tasks that yielded. In the ready queue, a lone one would use up the
+        // whole tick before the runtime polls the driver.
+        let mut yielded = Vec::new();
         let limit = self.poll_limit.get();
         if let Some(target) = self.tick_interval {
-            if !queue.has_hot() {
-                return false;
-            }
-            self.run_adaptive(queue, limit, target);
-        } else if Self::run(queue, limit) < limit {
-            return false;
+            self.run_adaptive(queue, limit, target, &mut yielded);
+        } else {
+            Self::run(queue, limit, &mut yielded);
+        }
+        for id in yielded {
+            queue.make_hot(id);
         }
 
         queue.has_hot()
     }
 
-    fn run_adaptive(&self, queue: &TaskQueue, limit: u32, target: Duration) {
+    fn run_adaptive(
+        &self,
+        queue: &TaskQueue,
+        limit: u32,
+        target: Duration,
+        yielded: &mut Vec<TaskId>,
+    ) {
         // Recheck the clock in small batches so a sudden increase in poll
         // cost can end the tick before we reach the previous poll limit.
         const BATCH: u32 = 8;
@@ -290,7 +306,7 @@ impl Executor {
         let mut polls = 0;
         let elapsed = loop {
             let batch = (limit - polls).min(BATCH);
-            let ran = Self::run(queue, batch);
+            let ran = Self::run(queue, batch, yielded);
             polls += ran;
             let elapsed = self.timer.now().saturating_duration_since(start);
             if ran < batch || polls == limit || elapsed >= target {
@@ -309,7 +325,7 @@ impl Executor {
         }
     }
 
-    fn run(queue: &TaskQueue, limit: u32) -> u32 {
+    fn run(queue: &TaskQueue, limit: u32, yielded: &mut Vec<TaskId>) -> u32 {
         for polls in 0..limit {
             let Some((id, task)) = queue.pop_hot() else {
                 return polls;
@@ -326,6 +342,9 @@ impl Executor {
                 queue.remove(id);
             } else {
                 queue.reset(id, task);
+                if queue.make_cold(id) {
+                    yielded.push(id);
+                }
             }
         }
 
