@@ -8,9 +8,79 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: bench-yield-tick
+  cancel-in-progress: true
+
+env:
+  BASE: daa192d418f26e587484eb2b560ddc432d93c191
+  RULE: 9ee76375ab6229c16ec32bc33e4d75c570226d19
+  CARGO_TERM_COLOR: never
+
 jobs:
-  probe:
+  tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
-      - run: uname -a; nproc; lscpu | head -20; cat /proc/sys/kernel/io_uring_disabled; df -hT . /tmp; grep Seccomp /proc/self/status
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RULE }}
+          path: rule
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BASE }}
+          path: base
+      - name: The executor's tests with the rule
+        working-directory: rule
+        run: cargo test -p compio-executor
+      - name: The tests of the rule have to fail without it
+        working-directory: base
+        run: |
+          cp ../rule/compio-executor/tests/executor.rs compio-executor/tests/executor.rs
+          cargo test -p compio-executor --test executor --no-run
+          if cargo test -p compio-executor --test executor -- --test-threads 1 > out.txt 2>&1; then echo "they pass"; cat out.txt; exit 1; fi
+          grep -E "^test |^failures|panicked|left|right" out.txt
+          test "$(grep -cE '^test .*FAILED' out.txt)" = 2
+          grep -qE "^test test_a_task_that_yields_runs_once_per_tick .*FAILED" out.txt
+          grep -qE "^test test_a_task_that_yields_runs_once_per_adaptive_tick .*FAILED" out.txt
+
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: bench
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BASE }}
+          path: base/compio-root
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RULE }}
+          path: rule/compio-root
+      - name: Build both with the same compiler and lockfile
+        run: |
+          export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' base/compio-root/rust-toolchain.toml)
+          for side in base rule; do
+            cp -r bench/tick-bench $side/tick-bench
+            ln -s compio-root/compio $side/compio
+          done
+          (cd base/tick-bench && cargo build --release)
+          cp base/tick-bench/Cargo.lock rule/tick-bench/
+          (cd rule/tick-bench && cargo build --release --locked)
+          cargo --version; sha256sum {base,rule}/tick-bench/target/release/tick-bench
+      - name: The machine
+        run: uname -r; lscpu | grep -E "^CPU\(s\)|Model name|Thread"; cat /proc/sys/kernel/io_uring_disabled; df -hT .
+      - name: Run
+        run: bench/tick-bench/run.sh "$PWD/base/tick-bench/target/release/tick-bench" "$PWD/rule/tick-bench/target/release/tick-bench" 6 "$PWD/results.txt"
+      - name: Report
+        if: always()
+        run: python3 bench/tick-bench/report.py results.txt | tee report.md; cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            results.txt
+            report.md
