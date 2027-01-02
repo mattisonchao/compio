@@ -64,7 +64,6 @@ jobs:
           export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' base/compio-root/rust-toolchain.toml)
           for side in base rule; do
             cp -r bench/tick-bench $side/tick-bench
-            ln -s compio-root/compio $side/compio
           done
           (cd base/tick-bench && cargo build --release)
           cp base/tick-bench/Cargo.lock rule/tick-bench/

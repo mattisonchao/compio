@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 # The compio under test: the workflow puts this crate beside two checkouts, one after the other
-compio = { path = "../compio", features = ["fs", "io", "net", "time"] }
+compio = { path = "../compio-root/compio", features = ["fs", "io", "net", "time"] }
 libc = "0.2"
 
 [profile.release]
