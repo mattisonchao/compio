@@ -349,6 +349,12 @@ impl Executor {
         self.queue().len()
     }
 
+    /// Returns whether one of the tasks is being polled.
+    #[doc(hidden)]
+    pub fn is_polling(&self) -> bool {
+        self.queue().is_polling()
+    }
+
     /// Clear the executor, drop all tasks.
     ///
     /// This should be called only in context of the runtime, if any future may

@@ -295,6 +295,27 @@ impl Runtime {
         self.scheduler.executor.num_alive_tasks()
     }
 
+    /// Drop all tasks of the runtime, including those spawned while they are
+    /// dropped.
+    ///
+    /// Dropping a [`Runtime`] does this too, but only the last clone of it, and
+    /// a task can hold one. The runtime can be used again afterwards.
+    ///
+    /// Awaiting the [`JoinHandle`] of a dropped task returns
+    /// [`JoinError::Cancelled`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if a task of this runtime calls it, as a task cannot be dropped
+    /// while it is polled.
+    pub fn clear(&self) {
+        assert!(
+            !self.scheduler.executor.is_polling(),
+            "Runtime::clear was called by a task of the same runtime"
+        );
+        self.enter(|| self.scheduler.clear());
+    }
+
     /// Spawns a blocking task in the driver's thread pool, returning a handle
     /// for it.
     ///

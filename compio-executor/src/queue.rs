@@ -98,6 +98,11 @@ impl TaskQueue {
         unsafe { self.with_inner(|inner| inner.map.len()) }
     }
 
+    /// A task is out of its slot while it is polled.
+    pub fn is_polling(&self) -> bool {
+        unsafe { self.with_inner(|inner| inner.map.values().any(|item| item.task.is_none())) }
+    }
+
     /// Unlink before polling so the task can immediately wake itself again.
     pub fn pop_hot(&self) -> Option<(TaskId, Task)> {
         unsafe {
