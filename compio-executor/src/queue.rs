@@ -12,9 +12,12 @@ use slotmap::SlotMap;
 
 use crate::UnsafeCell;
 
+mod pick;
+
 /// Owns all live tasks. Only runnable tasks are linked into the FIFO.
 pub struct TaskQueue {
     inner: UnsafeCell<Inner>,
+    picker: pick::PickerSlot,
 }
 
 assert_not_impl!(TaskQueue, Send);
@@ -53,6 +56,7 @@ impl TaskQueue {
     pub fn new(size: usize) -> Self {
         Self {
             inner: UnsafeCell::new(Inner::new(size)),
+            picker: Default::default(),
         }
     }
 
@@ -100,6 +104,7 @@ impl TaskQueue {
 
     /// Unlink before polling so the task can immediately wake itself again.
     pub fn pop_hot(&self) -> Option<(TaskId, Task)> {
+        self.pick();
         unsafe {
             self.with_inner(|inner| {
                 let key = inner.head?;

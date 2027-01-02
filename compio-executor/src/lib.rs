@@ -25,6 +25,7 @@ use crate::queue::{TaskId, TaskQueue};
 
 pub mod console;
 mod join_handle;
+mod picker;
 mod queue;
 mod task;
 mod util;
@@ -36,6 +37,7 @@ pub use compio_task::{JoinError, ResumeUnwind};
 pub use console::SpawnMeta;
 use crossbeam_queue::SegQueue;
 pub use join_handle::JoinHandle;
+pub use picker::{Picker, TaskKey};
 use util::panic_guard;
 
 cfg_select! {
@@ -232,6 +234,22 @@ impl Executor {
             self.max_polls_per_tick
         });
         self.tick_interval = target.filter(|t| self.max_polls_per_tick > 1 && !t.is_zero());
+    }
+
+    /// Let `picker` choose the order in which ready tasks are polled.
+    ///
+    /// This replaces the previous picker, if any. A task can call it too, and
+    /// the picker then applies from the next poll on.
+    ///
+    /// All ready tasks are listed for each poll, so polling gets slower with
+    /// the number of ready tasks. An executor without a picker does not pay
+    /// for this.
+    ///
+    /// # Panics
+    ///
+    /// Panics if it is called from [`Picker::pick`].
+    pub fn set_picker(&self, picker: impl Picker) {
+        self.queue().set_picker(Box::new(picker));
     }
 
     /// Spawn a future onto the executor.

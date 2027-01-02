@@ -51,7 +51,9 @@ use std::{
 
 use compio_driver::{AsRawFd, DriverType, OpCode, Proactor, ProactorBuilder, RawFd};
 pub use compio_driver::{BufferPool, ErrorExt, FixedBuf, FixedPool, FixedPoolBuilder, FixedRef};
-pub use compio_executor::{Clock, JoinError, JoinHandle, ResumeUnwind, SpawnMeta, Timer, console};
+pub use compio_executor::{
+    Clock, JoinError, JoinHandle, Picker, ResumeUnwind, SpawnMeta, TaskKey, Timer, console,
+};
 use compio_executor::{Executor, ExecutorConfig};
 use compio_log::{debug, instrument};
 
@@ -197,6 +199,25 @@ impl Runtime {
     /// The return value indicates whether there are still tasks in the queue.
     pub fn run(&self) -> bool {
         self.scheduler.executor.tick()
+    }
+
+    /// Let `picker` choose the order in which ready tasks are polled.
+    ///
+    /// This replaces the previous picker, if any. By default, ready tasks are
+    /// polled in FIFO order.
+    ///
+    /// The future passed to [`block_on`](Self::block_on) is not a task, so the
+    /// picker does not see it. A task that called [`yield_now`] is ready again
+    /// only after the next driver poll.
+    ///
+    /// Polling gets slower with the number of ready tasks; see
+    /// [`Executor::set_picker`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if it is called from [`Picker::pick`].
+    pub fn set_picker(&self, picker: impl Picker) {
+        self.scheduler.executor.set_picker(picker);
     }
 
     /// Low level API to control the runtime.

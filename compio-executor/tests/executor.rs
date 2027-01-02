@@ -7,6 +7,9 @@ use std::{
 
 use compio_executor::{Executor, ExecutorConfig, JoinError, JoinHandle, Timer};
 
+#[path = "executor/picker.rs"]
+mod picker;
+
 std::thread_local! {
     static EXE: Executor = Executor::new();
 }
