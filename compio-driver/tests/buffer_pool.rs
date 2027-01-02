@@ -271,3 +271,115 @@ fn buffer_ref_set_capacity_ignores_oversized_and_zero() {
         assert_eq!(buf.as_init(), data);
     }
 }
+
+/// Drops a proactor while a read into its buffer pool is in flight. Returns
+/// how many buffers were freed, and how many of them before the read ended.
+#[cfg(io_uring)]
+fn drop_with_inflight_managed_read(drop_timeout: std::time::Duration) -> Option<(usize, usize)> {
+    use std::{
+        alloc::{Layout, alloc, dealloc},
+        cell::{Cell, RefCell},
+        mem::MaybeUninit,
+        os::{
+            fd::{AsFd, BorrowedFd},
+            unix::net::UnixStream,
+        },
+        ptr::NonNull,
+        sync::Mutex,
+    };
+
+    use compio_driver::{BufferAllocator, op::ReadManaged};
+
+    /// Keeps what is leaked on purpose reachable for LeakSanitizer.
+    static REACHABLE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    thread_local! {
+        static READ_ENDED: Cell<bool> = const { Cell::new(false) };
+        static FREED: RefCell<(usize, usize)> = const { RefCell::new((0, 0)) };
+    }
+
+    struct RecordingAllocator;
+
+    impl BufferAllocator for RecordingAllocator {
+        fn allocate(len: u32) -> NonNull<MaybeUninit<u8>> {
+            let layout = Layout::array::<u8>(len as usize).unwrap();
+            let ptr = unsafe { alloc(layout) };
+            REACHABLE.lock().unwrap().push(ptr as usize);
+            NonNull::new(ptr.cast()).expect("allocation failed")
+        }
+
+        unsafe fn deallocate(ptr: NonNull<MaybeUninit<u8>>, len: u32) {
+            FREED.with_borrow_mut(|(freed, early)| {
+                *freed += 1;
+                *early += !READ_ENDED.get() as usize;
+            });
+            let layout = Layout::array::<u8>(len as usize).unwrap();
+            unsafe { dealloc(ptr.as_ptr().cast(), layout) };
+        }
+    }
+
+    /// Owned by the operation, so it is dropped with it.
+    struct Socket(UnixStream);
+
+    impl AsFd for Socket {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+
+    impl Drop for Socket {
+        fn drop(&mut self) {
+            READ_ENDED.set(true);
+        }
+    }
+
+    READ_ENDED.set(false);
+    let mut driver = ProactorBuilder::new()
+        .buffer_pool_allocator::<RecordingAllocator>()
+        .buffer_pool_size(NonZeroU16::new(4).unwrap())
+        .buffer_pool_buffer_len(4096)
+        .drop_timeout(drop_timeout)
+        .build()
+        .unwrap();
+    if !driver.driver_type().is_iouring() {
+        return None;
+    }
+
+    // Nothing is ever sent, so the read stays in flight until it is cancelled.
+    let (_peer, socket) = UnixStream::pair().unwrap();
+    let pool = driver.buffer_pool().unwrap();
+    let op = ReadManaged::new(Socket(socket), &pool, 4096).unwrap();
+    let PushEntry::Pending(key) = driver.push(op) else {
+        panic!("there is nothing to read")
+    };
+    driver.flush();
+    if drop_timeout.is_zero() {
+        let key = Box::into_raw(Box::new(key));
+        REACHABLE.lock().unwrap().push(key as usize);
+    } else {
+        drop(key);
+    }
+    drop(driver);
+
+    Some(FREED.take())
+}
+
+#[cfg(io_uring)]
+#[test]
+fn drop_frees_buffer_pool_after_inflight_ops() {
+    let Some((freed, early)) = drop_with_inflight_managed_read(std::time::Duration::from_secs(5))
+    else {
+        return;
+    };
+    assert_eq!(early, 0, "buffers were freed while a read was in flight");
+    assert_eq!(freed, 4);
+}
+
+#[cfg(io_uring)]
+#[test]
+fn drop_leaks_buffer_pool_if_inflight_ops_do_not_end() {
+    let Some((freed, _)) = drop_with_inflight_managed_read(std::time::Duration::ZERO) else {
+        return;
+    };
+    assert_eq!(freed, 0, "buffers were freed while a read was in flight");
+}
