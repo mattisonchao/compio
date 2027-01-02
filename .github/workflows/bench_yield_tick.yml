@@ -1,0 +1,16 @@
+name: Yield tick benchmark
+
+on:
+  push:
+    branches:
+      - bench/yield-tick
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: uname -a; nproc; lscpu | head -20; cat /proc/sys/kernel/io_uring_disabled; df -hT . /tmp; grep Seccomp /proc/self/status
