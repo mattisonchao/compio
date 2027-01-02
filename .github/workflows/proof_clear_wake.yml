@@ -1,0 +1,43 @@
+name: Proof of the clear fix
+
+on:
+  push:
+    branches:
+      - test/clear-wake-proof
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [with, without]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Put the old code back
+        if: matrix.side == 'without'
+        run: git checkout daa192d418f26e587484eb2b560ddc432d93c191 -- compio-executor/src && git status --short
+      - name: Executor tests
+        run: |
+          cargo test -p compio-executor --test executor --no-run
+          cargo test -p compio-executor --test executor --no-fail-fast 2>&1 | tee executor.txt || true
+          grep -E "^test .*FAILED" executor.txt | sort -u | tee failed.txt
+          RUSTFLAGS="--cfg loom" cargo test -p compio-executor --test loom --no-run
+          RUSTFLAGS="--cfg loom" timeout 600 cargo test -p compio-executor --test loom -- --test-threads 1 2>&1 | tee loom.txt || true
+          grep -E "^test .*FAILED" loom.txt | sort -u | tee -a failed.txt
+          grep -E "^test result|deadlock" executor.txt loom.txt || true
+          if [ "${{ matrix.side }}" = with ]; then
+            test ! -s failed.txt
+            grep -q "test result: ok" executor.txt && grep -q "test result: ok" loom.txt
+          else
+            test -s failed.txt
+          fi
