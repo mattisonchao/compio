@@ -25,6 +25,7 @@ use crate::queue::{TaskId, TaskQueue};
 
 pub mod console;
 mod join_handle;
+mod picker;
 mod queue;
 mod task;
 mod util;
@@ -36,6 +37,7 @@ pub use compio_task::{JoinError, ResumeUnwind};
 pub use console::SpawnMeta;
 use crossbeam_queue::SegQueue;
 pub use join_handle::JoinHandle;
+pub use picker::{Picker, TaskKey};
 use util::panic_guard;
 
 cfg_select! {
@@ -234,6 +236,22 @@ impl Executor {
         self.tick_interval = target.filter(|t| self.max_polls_per_tick > 1 && !t.is_zero());
     }
 
+    /// Let `picker` choose the order in which ready tasks are polled.
+    ///
+    /// This replaces the previous picker, if any. A task can call it too. The
+    /// first picker then applies from the next tick on.
+    ///
+    /// All ready tasks are listed for each poll, so polling gets slower with
+    /// the number of ready tasks. An executor without a picker does not pay
+    /// for this.
+    ///
+    /// # Panics
+    ///
+    /// Panics if it is called from [`Picker::pick`].
+    pub fn set_picker(&self, picker: impl Picker) {
+        self.queue().set_picker(Box::new(picker));
+    }
+
     /// Spawn a future onto the executor.
     #[track_caller]
     pub fn spawn<F: Future + 'static>(&self, fut: F) -> JoinHandle<F::Output> {
@@ -310,7 +328,20 @@ impl Executor {
     }
 
     fn run(queue: &TaskQueue, limit: u32) -> u32 {
+        if queue.has_picker() {
+            Self::run_loop::<true>(queue, limit)
+        } else {
+            Self::run_loop::<false>(queue, limit)
+        }
+    }
+
+    /// Compiled once with `PICK` and once without, so that an executor without
+    /// a picker does not check for one at each poll.
+    fn run_loop<const PICK: bool>(queue: &TaskQueue, limit: u32) -> u32 {
         for polls in 0..limit {
+            if PICK {
+                queue.pick();
+            }
             let Some((id, task)) = queue.pop_hot() else {
                 return polls;
             };
