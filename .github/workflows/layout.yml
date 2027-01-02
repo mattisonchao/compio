@@ -1,0 +1,71 @@
+name: Code layout
+
+on:
+  push:
+    branches: [test/layout]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  master1: daa192d418f26e587484eb2b560ddc432d93c191
+  master2: daa192d418f26e587484eb2b560ddc432d93c191
+  fix: c433f4c6bafc24f5ec6d12e863567e51b07e5af5
+  clear: 2c7e5cce654996f14aeb2509666901ee02ce1694
+  perpoll: cfbb0668c1598350fcb0f6076ce934de2c0eb4a6
+  perround: d266b8ad47b78cad4f6f5fc5c0ee3d0ed0be1d4f
+
+jobs:
+  measure:
+    name: ${{ matrix.os }}, ${{ matrix.units }} codegen units, machine ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        units: [1, 16]
+        machine: [1, 2]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.units }}
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: ${{ matrix.units }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: this
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - name: Build
+        run: |
+          export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' this/rust-toolchain.toml)
+          for side in master1 master2 fix clear perpoll perround; do
+            git -C this worktree add -q --detach "$PWD/$side/checkout" "${!side}"
+            cp -r this/pick-count $side/
+            (cd $side/pick-count && cargo build -q --release)
+            (cd $side/checkout && cargo bench -q -p compio-executor --bench schedule --no-run)
+          done
+      - name: Instructions
+        run: |
+          echo "BENCH CPU $(lscpu | sed -n "s/^Model name: *//p"), ${{ matrix.units }} units"
+          ir() { valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$@" 2>&1 | sed -n 's/.*I *refs: *//p' | tr -d ,; }
+          for side in master1 fix clear perpoll perround; do for op in wake spawn batch; do
+            p=$side/pick-count/target/release/pick-count
+            a=$(ir $p $op 100000); b=$(ir $p $op 300000)
+            echo "BENCH count $side $op $(echo "scale=1; ($b - $a) / 200000" | bc)"
+          done; done
+      - name: Time
+        run: |
+          for round in $(seq 1 15); do for side in $(shuf -e master1 master2 fix clear perpoll perround); do
+            (cd $side/checkout && cargo bench -q -p compio-executor --bench schedule -- --warm-up-time 1 --measurement-time 2 --output-format bencher "local_wake/10000|spawn_ready" 2>/dev/null) | grep "^test" | sed "s/^/$side $round /" >> bench.txt
+          done; done
+          python3 - <<"P"
+          import collections, statistics as st
+          d = collections.defaultdict(list)
+          for l in open("bench.txt"):
+              f = l.split(); d[f[3], f[0]].append(int(f[6].replace(",", "")))
+          for k in sorted({k for k, _ in d}):
+              m = {s: st.median(d[k, s]) for s in ("master1", "master2", "fix", "clear", "perpoll", "perround")}
+              b = (m["master1"] + m["master2"]) / 2
+              print("BENCH", k, "%.0f ns" % b, " ".join("%s %+.1f%%" % (s, 100 * v / b - 100) for s, v in m.items()))
+          P
