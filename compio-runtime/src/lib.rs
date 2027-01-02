@@ -53,6 +53,9 @@ use compio_driver::{AsRawFd, DriverType, OpCode, Proactor, ProactorBuilder, RawF
 pub use compio_driver::{BufferPool, ErrorExt, FixedBuf, FixedPool, FixedPoolBuilder, FixedRef};
 pub use compio_executor::{Clock, JoinError, JoinHandle, ResumeUnwind, SpawnMeta, Timer, console};
 use compio_executor::{Executor, ExecutorConfig};
+#[cfg(compio_unstable)]
+#[cfg_attr(docsrs, doc(cfg(compio_unstable)))]
+pub use compio_executor::{Picker, TaskKey};
 use compio_log::{debug, instrument};
 
 use crate::affinity::bind_to_cpu_set;
@@ -197,6 +200,31 @@ impl Runtime {
     /// The return value indicates whether there are still tasks in the queue.
     pub fn run(&self) -> bool {
         self.scheduler.executor.tick()
+    }
+
+    /// Let `picker` choose the order in which ready tasks are polled.
+    ///
+    /// This replaces the previous picker, if any. By default, ready tasks are
+    /// polled in FIFO order.
+    ///
+    /// The future passed to [`block_on`](Self::block_on) is not a task, so the
+    /// picker does not see it. A task that called [`yield_now`] is ready again
+    /// only after the next driver poll.
+    ///
+    /// Polling gets slower with the number of ready tasks; see
+    /// [`Executor::set_picker`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if it is called from [`Picker::pick`].
+    ///
+    /// # Unstable
+    ///
+    /// Only available with `RUSTFLAGS="--cfg compio_unstable"`.
+    #[cfg(compio_unstable)]
+    #[cfg_attr(docsrs, doc(cfg(compio_unstable)))]
+    pub fn set_picker(&self, picker: impl Picker) {
+        self.scheduler.executor.set_picker(picker);
     }
 
     /// Low level API to control the runtime.

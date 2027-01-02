@@ -11,6 +11,11 @@ cargo miri test \
     --test executor \
     --test console
 
+RUSTFLAGS="--cfg compio_unstable" \
+cargo miri test \
+    -p compio-executor \
+    --test executor
+
 RUSTFLAGS="--cfg loom" \
 LOOM_LOCATION=1 \
 LOOM_LOG=info,compio_executor=trace \
