@@ -386,13 +386,13 @@ impl Task {
     /// # Safety
     ///
     /// Can only be called by the Executor once, instead of `drop`.
-    pub unsafe fn kill(&self) {
-        instrument!(compio_log::Level::TRACE, "Task::kill", id = ?self.header().id);
+    pub unsafe fn drop_and_wake(&self) {
+        instrument!(compio_log::Level::TRACE, "Task::drop_and_wake", id = ?self.header().id);
 
         let header = self.header();
         debug_assert!(
             header.tracker.valid(),
-            "kill should only be called by Executor"
+            "drop_and_wake should only be called by Executor"
         );
         let state = header.state.set_dropped();
 

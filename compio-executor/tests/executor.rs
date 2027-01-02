@@ -607,7 +607,7 @@ mod hooks {
                 }
             })
         });
-        // Waits for a killed task from outside the group.
+        // Waits for a cancelled task from outside the group.
         let waiter = exe.spawn(async move { parked.await.unwrap_err() });
 
         exe.tick();
@@ -659,7 +659,7 @@ mod hooks {
         let exe = std::rc::Rc::new(Executor::new());
         let after = std::rc::Rc::new(Cell::new(false));
 
-        // A task that kills its own group is dropped once its poll returns.
+        // A task that cancels its own group is dropped once its poll returns.
         let suicide = {
             let (inner, after) = (exe.clone(), after.clone());
             exe.with_group(TaskGroup(1), || {
@@ -670,7 +670,7 @@ mod hooks {
                 })
             })
         };
-        // A task that kills its own group and completes in the same poll
+        // A task that cancels its own group and completes in the same poll
         // completes.
         let finisher = {
             let inner = exe.clone();
@@ -694,7 +694,7 @@ mod hooks {
     }
 
     #[test]
-    fn test_cancel_group_kills_tasks_spawned_by_destructors() {
+    fn test_cancel_group_drops_tasks_spawned_by_destructors() {
         setup_log();
 
         struct SpawnOnDrop(std::rc::Rc<Executor>, std::rc::Rc<Cell<bool>>);
@@ -780,8 +780,8 @@ mod hooks {
         exe.tick();
         assert_eq!(exe.num_alive_tasks(), 0);
 
-        // Waking a killed task from elsewhere does nothing; the join handle can
-        // be awaited on another thread too.
+        // Waking a cancelled task from elsewhere does nothing; the join handle
+        // can be awaited on another thread too.
         std::thread::spawn(move || {
             waker.wake();
             let cx = &mut Context::from_waker(Waker::noop());
@@ -883,8 +883,8 @@ mod hooks {
             let ran = ran.clone();
             exe.spawn(async move { ran.set(ran.get() + 1) })
         };
-        // Queued but killed and cancelled before it ever runs.
-        let killed = exe.with_group(TaskGroup(1), || {
+        // Queued but cancelled twice before it ever runs.
+        let cancelled = exe.with_group(TaskGroup(1), || {
             let ran = ran.clone();
             exe.spawn(async move { ran.set(ran.get() + 10) })
         });
@@ -898,7 +898,7 @@ mod hooks {
 
         while exe.tick() {}
         assert_eq!(ran.get(), 1);
-        assert!(first.is_finished() && killed.is_finished());
+        assert!(first.is_finished() && cancelled.is_finished());
         assert_eq!(exe.num_alive_tasks(), 0);
         assert!(!exe.has_task());
     }

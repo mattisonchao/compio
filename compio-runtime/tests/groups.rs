@@ -67,7 +67,7 @@ fn builder_installs_scheduler() {
 
 #[test]
 #[cfg(feature = "time")]
-fn cancel_group_kills_parked_tasks() {
+fn cancel_group_drops_parked_tasks() {
     let rt = Runtime::new().unwrap();
     rt.block_on(async {
         let rt = Runtime::current();
@@ -97,8 +97,8 @@ fn cancel_group_kills_parked_tasks() {
 
         assert_eq!(rt.cancel_group(TaskGroup(1)), 2);
         tx.send(7).unwrap();
-        // The block_on future waits for the killed task; the runtime must not
-        // sleep on the hour-long timers to get there.
+        // The block_on future waits for the cancelled task; the runtime must
+        // not sleep on the hour-long timers to get there.
         assert!(matches!(main.await, Err(JoinError::Cancelled)));
         assert!(!reached.get());
         assert_eq!(survivor.await.unwrap(), 7);

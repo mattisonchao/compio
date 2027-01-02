@@ -297,7 +297,7 @@ impl Executor {
             fut,
             meta,
             self.hooks.current_group.get(),
-            self.hooks.reaping.get(),
+            self.hooks.is_dropping_cancelled.get(),
         );
 
         JoinHandle::new(task)
@@ -313,8 +313,8 @@ impl Executor {
         let queue = self.queue();
         self.shared().drain_sync(|id| queue.make_hot(id));
         #[cfg(compio_sim)]
-        if self.hooks.doomed.get() {
-            self.reap(queue);
+        if self.hooks.has_cancelled.get() {
+            self.drop_cancelled(queue);
         }
 
         let limit = self.poll_limit.get();
@@ -395,7 +395,7 @@ impl Executor {
     #[doc(hidden)]
     pub fn has_task(&self) -> bool {
         #[cfg(compio_sim)]
-        if self.hooks.doomed.get() {
+        if self.hooks.has_cancelled.get() {
             return true;
         }
         self.queue().has_hot()

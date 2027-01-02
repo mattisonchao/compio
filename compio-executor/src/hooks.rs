@@ -19,9 +19,9 @@ pub(crate) struct Hooks {
     pub current_group: Cell<TaskGroup>,
     /// Whether cancelled tasks are being dropped, so that tasks spawned by
     /// their destructors are cancelled as well.
-    pub reaping: Cell<bool>,
+    pub is_dropping_cancelled: Cell<bool>,
     /// Whether `cancel_group` marked tasks that have not been dropped yet.
-    pub doomed: Cell<bool>,
+    pub has_cancelled: Cell<bool>,
 }
 
 impl Hooks {
@@ -29,8 +29,8 @@ impl Hooks {
         Self {
             on: Cell::new(has_scheduler),
             current_group: Cell::new(TaskGroup::NONE),
-            reaping: Cell::new(false),
-            doomed: Cell::new(false),
+            is_dropping_cancelled: Cell::new(false),
+            has_cancelled: Cell::new(false),
         }
     }
 }
@@ -48,8 +48,8 @@ impl Executor {
     }
 
     fn run_grouped(&self, queue: &TaskQueue, limit: u32) -> u32 {
-        if self.hooks.doomed.get() {
-            self.reap(queue);
+        if self.hooks.has_cancelled.get() {
+            self.drop_cancelled(queue);
         }
         for polls in 0..limit {
             let Some((id, task, group)) = queue.pop_grouped() else {
@@ -62,8 +62,8 @@ impl Executor {
             let res = unsafe { task.run() };
             self.finish(queue, id, task, res.is_ready());
 
-            if self.hooks.doomed.get() {
-                self.reap(queue);
+            if self.hooks.has_cancelled.get() {
+                self.drop_cancelled(queue);
             }
         }
 
@@ -80,34 +80,34 @@ impl Executor {
             queue.remove(id);
         } else if let Some(task) = queue.reset_or_take(id, task) {
             // The task was cancelled while it was being polled.
-            self.kill(task);
+            self.drop_and_wake(task);
         }
     }
 
     /// Drop the tasks marked by [`cancel_group`](Self::cancel_group).
     #[cold]
-    pub(crate) fn reap(&self, queue: &TaskQueue) {
-        self.hooks.doomed.set(false);
+    pub(crate) fn drop_cancelled(&self, queue: &TaskQueue) {
+        self.hooks.has_cancelled.set(false);
         loop {
-            let tasks = queue.take_doomed();
+            let tasks = queue.take_cancelled();
             if tasks.is_empty() {
                 return;
             }
             for task in tasks {
-                self.kill(task);
+                self.drop_and_wake(task);
             }
         }
     }
 
     /// Drop the future of a task that was removed from the queue, and wake its
     /// `JoinHandle`.
-    fn kill(&self, task: Task) {
-        trace!(?task, "Killing task");
-        let reaping = self.hooks.reaping.replace(true);
+    fn drop_and_wake(&self, task: Task) {
+        trace!(?task, "Dropping cancelled task");
+        let outer = self.hooks.is_dropping_cancelled.replace(true);
         // SAFETY: The task has been removed from the queue, so this is the
         // only time the executor finalizes it.
-        unsafe { task.kill() };
-        self.hooks.reaping.set(reaping);
+        unsafe { task.drop_and_wake() };
+        self.hooks.is_dropping_cancelled.set(outer);
     }
 
     /// Cancels every task in `group`, and returns how many there are.
@@ -139,9 +139,9 @@ impl Executor {
     #[cfg_attr(docsrs, doc(cfg(compio_sim)))]
     pub fn cancel_group(&self, group: TaskGroup) -> usize {
         self.hooks.on.set(true);
-        let count = self.queue().doom_group(group);
+        let count = self.queue().mark_cancelled(group);
         if count != 0 {
-            self.hooks.doomed.set(true);
+            self.hooks.has_cancelled.set(true);
             if let Some(waker) = &self.shared().waker {
                 // Get a driver that is waiting for I/O to tick again.
                 waker.wake_by_ref();

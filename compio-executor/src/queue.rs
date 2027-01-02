@@ -59,7 +59,7 @@ struct Item {
     group: crate::TaskGroup,
     /// To be dropped instead of polled again.
     #[cfg(compio_sim)]
-    doomed: bool,
+    cancelled: bool,
 }
 
 impl TaskQueue {
@@ -151,7 +151,7 @@ impl TaskQueue {
                 let place = inner.map.get_mut(key).expect("Invalid key");
                 debug_assert!(place.task.is_none(), "Task was not taken");
                 #[cfg(compio_sim)]
-                debug_assert!(!place.doomed);
+                debug_assert!(!place.cancelled);
                 place.task = Some(task);
             })
         }
@@ -164,7 +164,7 @@ impl TaskQueue {
         future: F,
         meta: SpawnMeta,
         #[cfg(compio_sim)] group: crate::TaskGroup,
-        #[cfg(compio_sim)] doomed: bool,
+        #[cfg(compio_sim)] cancelled: bool,
     ) -> Task {
         unsafe {
             self.with_inner(|inner| {
@@ -180,12 +180,12 @@ impl TaskQueue {
                         #[cfg(compio_sim)]
                         group,
                         #[cfg(compio_sim)]
-                        doomed,
+                        cancelled,
                     }
                 });
                 #[cfg(compio_sim)]
-                if doomed {
-                    inner.hooks.doom(key);
+                if cancelled {
+                    inner.hooks.push_cancelled(key);
                     return ret.take().expect("Task was not initialized");
                 }
                 inner.make_hot(key);
@@ -303,8 +303,8 @@ mod hooks {
         scheduler: Option<Guarded>,
         /// Number of runnable tasks handed to the scheduler and not yet popped.
         queued: usize,
-        /// Tasks marked by [`TaskQueue::doom_group`] and not yet dropped.
-        doomed: Vec<TaskId>,
+        /// Tasks marked by [`TaskQueue::mark_cancelled`] and not yet dropped.
+        cancelled: Vec<TaskId>,
     }
 
     /// A scheduler that flags the queue as busy while one of its methods runs.
@@ -348,8 +348,8 @@ mod hooks {
             self.queued != 0
         }
 
-        pub fn doom(&mut self, key: TaskId) {
-            self.doomed.push(key);
+        pub fn push_cancelled(&mut self, key: TaskId) {
+            self.cancelled.push(key);
         }
 
         #[cold]
@@ -372,7 +372,7 @@ mod hooks {
         }
 
         pub fn forget_all(&mut self, keys: impl Iterator<Item = TaskId>) {
-            self.doomed.clear();
+            self.cancelled.clear();
             self.queued = 0;
             if let Some(scheduler) = &mut self.scheduler {
                 for key in keys {
@@ -422,14 +422,14 @@ mod hooks {
         /// [`reset`](Self::reset) for a task that may have been cancelled
         /// while it was polled.
         ///
-        /// Returns the task instead if it was doomed meanwhile; it is then
-        /// removed and must be killed by the caller.
+        /// Returns the task instead if it was cancelled meanwhile; it is then
+        /// removed and must be dropped by the caller.
         pub fn reset_or_take(&self, key: TaskId, task: Task) -> Option<Task> {
             unsafe {
                 self.with_inner(|inner| {
                     let place = inner.map.get_mut(key).expect("Invalid key");
                     debug_assert!(place.task.is_none(), "Task was not taken");
-                    if place.doomed {
+                    if place.cancelled {
                         let item = inner.map.remove(key).expect("Invalid key");
                         inner.detach(key, &item);
                         return Some(task);
@@ -440,18 +440,18 @@ mod hooks {
             }
         }
 
-        /// Mark every task in `group` to be dropped by [`take_doomed`], and
+        /// Mark every task in `group` to be dropped by [`take_cancelled`], and
         /// return how many were newly marked.
         ///
-        /// [`take_doomed`]: Self::take_doomed
-        pub fn doom_group(&self, group: TaskGroup) -> usize {
+        /// [`take_cancelled`]: Self::take_cancelled
+        pub fn mark_cancelled(&self, group: TaskGroup) -> usize {
             unsafe {
                 self.with_inner(|inner| {
                     let mut count = 0;
                     for (key, item) in &mut inner.map {
-                        if item.group == group && !item.doomed {
-                            item.doomed = true;
-                            inner.hooks.doomed.push(key);
+                        if item.group == group && !item.cancelled {
+                            item.cancelled = true;
+                            inner.hooks.cancelled.push(key);
                             count += 1;
                         }
                     }
@@ -460,19 +460,19 @@ mod hooks {
             }
         }
 
-        /// Remove the doomed tasks that are not being polled and return them,
-        /// in the order they were marked.
+        /// Remove the cancelled tasks that are not being polled and return
+        /// them, in the order they were marked.
         ///
-        /// A doomed task that is being polled stays; [`reset_or_take`] returns
-        /// it instead once its poll is over.
+        /// A cancelled task that is being polled stays; [`reset_or_take`]
+        /// returns it instead once its poll is over.
         ///
         /// [`reset_or_take`]: Self::reset_or_take
-        pub fn take_doomed(&self) -> Vec<Task> {
+        pub fn take_cancelled(&self) -> Vec<Task> {
             unsafe {
                 self.with_inner(|inner| {
-                    let doomed = std::mem::take(&mut inner.hooks.doomed);
-                    let mut tasks = Vec::with_capacity(doomed.len());
-                    for key in doomed {
+                    let cancelled = std::mem::take(&mut inner.hooks.cancelled);
+                    let mut tasks = Vec::with_capacity(cancelled.len());
+                    for key in cancelled {
                         if inner.map.get(key).is_some_and(|item| item.task.is_some())
                             && let Some(item) = inner.map.remove(key)
                         {
