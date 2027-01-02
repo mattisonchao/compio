@@ -178,6 +178,21 @@ impl Runtime {
         self.executor.has_task()
     }
 
+    /// Drop all tasks, including those spawned while they are dropped.
+    ///
+    /// The same as `Runtime::clear` of compio-rs/compio#1226.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a task of this runtime calls it.
+    pub fn clear(&self) {
+        assert!(
+            !self.executor.is_polling(),
+            "Runtime::clear was called by a task of the same runtime"
+        );
+        self.enter(|| self.executor.clear());
+    }
+
     /// Returns the number of alive tasks in the runtime.
     ///
     /// A task is alive from the moment it is spawned until it completes or

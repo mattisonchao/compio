@@ -496,6 +496,11 @@ impl Executor {
         unsafe { self.queue().clear() };
     }
 
+    /// Returns whether a task of this executor is being polled.
+    pub fn is_polling(&self) -> bool {
+        self.queue().is_polling()
+    }
+
     #[inline(always)]
     fn shared(&self) -> &Shared {
         unsafe { self.ptr.as_ref() }

@@ -101,37 +101,41 @@ impl TaskQueue {
     pub unsafe fn clear(&self) {
         instrument!(compio_log::Level::DEBUG, "TaskQueue::clear");
 
-        trace!("Clearing");
-
-        unsafe {
-            self.with_inner(|inner| {
-                if inner.map.is_empty() {
-                    trace!("Map empty, return");
-                    return;
-                }
-
-                inner.hot.head = None;
-                inner.hot.tail = None;
-                inner.cold.head = None;
-                inner.cold.tail = None;
-                inner.doomed.clear();
-                inner.queued = 0;
-
-                let Inner { map, scheduler, .. } = inner;
-                for (key, item) in map.drain() {
-                    if let Some(scheduler) = scheduler {
-                        scheduler.remove(key.into());
-                    }
-                    let Some(task) = item.task else { continue };
-                    trace!(?task, "Dropping task");
-
-                    task.drop();
-                    task.wait_for_scheduling();
-                }
-
-                debug_assert!(map.is_empty());
-            })
+        // As on compio's master (#1113): a destructor can spawn, so the tasks are
+        // dropped outside the borrow of the queue, until none is left.
+        loop {
+            let tasks: Vec<Task> = unsafe {
+                self.with_inner(|inner| {
+                    inner.hot = List::default();
+                    inner.cold = List::default();
+                    inner.doomed.clear();
+                    inner.queued = 0;
+                    let Inner { map, scheduler, .. } = inner;
+                    map.drain()
+                        .filter_map(|(key, item)| {
+                            if let Some(scheduler) = scheduler {
+                                scheduler.remove(key.into());
+                            }
+                            item.task
+                        })
+                        .collect()
+                })
+            };
+            if tasks.is_empty() {
+                trace!("Map empty, return");
+                return;
+            }
+            for task in tasks {
+                trace!(?task, "Dropping task");
+                unsafe { task.drop() };
+                task.wait_for_scheduling();
+            }
         }
+    }
+
+    /// Whether a task is being polled: it is out of its slot then.
+    pub fn is_polling(&self) -> bool {
+        unsafe { self.with_inner(|inner| inner.map.values().any(|item| item.task.is_none())) }
     }
 
     pub fn has_hot(&self) -> bool {
