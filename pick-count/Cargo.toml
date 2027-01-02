@@ -1,0 +1,15 @@
+[package]
+name = "pick-count"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+compio-executor = { path = "../checkout/compio-executor" }
+
+[profile.release]
+debug = false
+
+[lints.rust]
+unexpected_cfgs = "allow"

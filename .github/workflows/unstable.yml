@@ -1,0 +1,93 @@
+name: Unstable picker and clear
+
+on:
+  push:
+    branches: [test/unstable]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  MASTER: daa192d418f26e587484eb2b560ddc432d93c191
+  PICKER: 634d4a16da7762b915789fb973c16a51169fc488
+  CLEAR: 2c7e5cce654996f14aeb2509666901ee02ce1694
+
+jobs:
+  test:
+    name: test ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: picker, flags: "" }
+          - { side: picker, flags: "--cfg compio_unstable" }
+          - { side: clear, flags: "" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.flags }}
+      RUSTDOCFLAGS: ${{ matrix.flags }} -Dwarnings
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.side == 'clear' && env.CLEAR || env.PICKER }}
+      - run: cargo fmt -p compio-executor -p compio-runtime -- --check
+      - if: always()
+        run: cargo test -p compio-executor -p compio-runtime --features compio-driver/io-uring,compio-runtime/time
+      - if: always()
+        run: cargo test --release -p compio-executor -p compio-runtime --features compio-driver/polling,compio-runtime/time --tests
+      - if: always()
+        run: cargo clippy -p compio-driver -p compio-executor -p compio-runtime --all-features --all-targets -- -Dwarnings
+      - if: always()
+        run: cargo doc -p compio-executor -p compio-runtime --all-features --no-deps
+
+  miri:
+    name: miri and loom ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [picker, clear]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.side == 'clear' && env.CLEAR || env.PICKER }}
+      - run: rustup component add miri rust-src
+      - uses: taiki-e/install-action@nextest
+      - run: bash .github/scripts/test-executor.sh
+
+  count:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: this
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - name: Count instructions per operation
+        run: |
+          git -C this fetch -q origin "$CLEAR"
+          export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' this/rust-toolchain.toml)
+          cp -r this/pick-count .
+          ir() { valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$@" 2>&1 | sed -n 's/.*I *refs: *//p' | tr -d ,; }
+          side() { # name, commit, rustflags, extra argument
+            rm -rf checkout; git -C this worktree prune; git -C this worktree add -q --detach -f "$PWD/checkout" "$2"
+            (cd pick-count && RUSTFLAGS="$3" cargo build -q --release)
+            sha256sum pick-count/target/release/pick-count | sed "s/^/BINARY $1 /"
+            for op in wake spawn batch; do
+              a=$(ir pick-count/target/release/pick-count $op 100000 $4); b=$(ir pick-count/target/release/pick-count $op 300000 $4)
+              echo "| $1 | $op | $(echo "scale=2; ($b - $a) / 200000" | bc) |"
+            done
+          }
+          side "master" $MASTER "" ""
+          side "picker, normal build" $PICKER "" ""
+          side "picker, cfg, none set" $PICKER "--cfg compio_unstable" ""
+          side "picker, cfg, picks the first" $PICKER "--cfg compio_unstable --cfg with_picker" first
+          side "clear" $CLEAR "" ""
